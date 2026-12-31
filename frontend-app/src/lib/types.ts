@@ -9,7 +9,7 @@ export type OrderStatus =
   | "PARTIALLY_FAILED"
   | "FAILED"
   | "CANCELLED";
-export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "TIMEOUT";
+export type PaymentStatus = "PENDING" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "TIMEOUT" | "CANCELLED";
 export type OrderItemStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "RETRY_PENDING" | "FAILED" | "CANCELLED";
 export type ShipmentStatus = "PENDING" | "CREATED" | "SHIPPED" | "DELIVERED" | "FAILED" | "CANCELLED";
 export type OrderEventType =
@@ -61,7 +61,9 @@ export type ListParams = {
   paymentStatus?: string;
   productType?: string;
   productId?: string;
+  orderId?: string;
   orderItemId?: string;
+  trackingCode?: string;
   from?: string;
   to?: string;
 };
@@ -129,7 +131,14 @@ export type Inventory = {
   productName: string;
   availableQuantity: number;
   reservedQuantity: number;
+  createdAt?: string;
   updatedAt: string;
+};
+
+export type InventoryProduct = {
+  id: string;
+  name: string;
+  type: ProductType;
 };
 
 export type InventoryReservation = {
@@ -141,6 +150,12 @@ export type InventoryReservation = {
   reservedAt: string;
   confirmedAt: string | null;
   releasedAt: string | null;
+};
+
+export type InventoryDetail = Inventory & {
+  createdAt: string;
+  product: InventoryProduct;
+  reservations: InventoryReservation[];
 };
 
 export type Payment = {
@@ -285,6 +300,14 @@ export type CreateOrderItemInput = {
 export type CreateOrderInput = {
   customerId: string;
   items: CreateOrderItemInput[];
+};
+
+export type RetryOrderResponse = {
+  orderId: string;
+  status: OrderStatus;
+  scheduledCount: number;
+  scheduledItemIds: string[];
+  skippedItems: { itemId: string; reason: string }[];
 };
 
 export type DashboardMetric<T extends string | number = number> = {

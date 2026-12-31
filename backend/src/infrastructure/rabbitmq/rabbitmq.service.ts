@@ -1,7 +1,8 @@
-import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { connect, type ChannelModel, type RecoveringChannelModel } from 'amqplib';
 import { describeError } from '../../common/describe-error.js';
+import { MetricsService } from '../observe/metrics/metrics.service.js';
 
 type SetupHandler = (connection: ChannelModel) => Promise<void>;
 export type RabbitmqSetupRole = 'publisher' | 'consumer';
@@ -17,7 +18,10 @@ export class RabbitmqService implements OnApplicationBootstrap, OnApplicationShu
   private connection?: ChannelModel;
   private blocked = false;
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
+  ) {}
 
   /**
    * Registers work that runs on every (re)connection.
@@ -74,10 +78,12 @@ export class RabbitmqService implements OnApplicationBootstrap, OnApplicationShu
     recovering.on('connect', (connection) => {
       this.connection = connection;
       this.blocked = false;
+      this.metrics?.setRabbitConnection(true);
       this.logger.log('Connected to RabbitMQ');
     });
     recovering.on('disconnect', (error) => {
       this.connection = undefined;
+      this.metrics?.setRabbitConnection(false);
       this.logger.warn(`Disconnected from RabbitMQ: ${describeError(error)}`);
     });
     recovering.on('reconnect-scheduled', ({ attempt, delay, error }) => {

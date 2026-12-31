@@ -13,6 +13,7 @@ export type FulfillmentSettings = {
   recoveryConcurrency: number;
   lockTtlMs: number;
   shutdownTimeoutMs: number;
+  physicalRecoveryEnabled: boolean;
 };
 
 /** Reads the validated fulfillment block from `backend/src/config/configuration.ts`. */

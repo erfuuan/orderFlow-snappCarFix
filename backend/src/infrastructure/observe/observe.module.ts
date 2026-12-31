@@ -1,9 +1,16 @@
-import { Module } from '@nestjs/common';
+import { Global, Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createObserveModule } from '@nestjs/observe';
 import { LoggerModule } from 'nestjs-pino';
 import type { TransportSingleOptions } from 'pino';
 import { getAppMode } from '../../common/app-mode.js';
+import { OutboxModule } from '../outbox/outbox.module.js';
+import { HttpMetricsMiddleware } from './metrics/metrics.middleware.js';
+import { MetricsServerService } from './metrics/metrics-server.service.js';
+import { MetricsService } from './metrics/metrics.service.js';
+import { MetricsSnapshotService } from './metrics/metrics-snapshot.service.js';
+import { currentTraceIds } from './tracing/trace-context.js';
+import { TracingLifecycle } from './tracing/tracing.lifecycle.js';
 
 export const { ObserveModule: TelemetryModule, ObserveInstrument } = createObserveModule();
 
@@ -21,12 +28,13 @@ const devTransport: TransportSingleOptions = {
     singleLine: true,
     translateTime: 'SYS:yyyy-mm-dd HH:MM:ss.l',
     messageFormat:
-      '({service}:{mode}) {if context}[{context}] {end}{msg}{if req} {req.method} {req.url} {res.statusCode} {responseTime}ms{end}',
+      '({service}:{mode}) {if context}[{context}] {end}{msg}{if req} {req.method} {req.url} {res.statusCode} {responseTime}ms{end}{if trace_id} trace_id={trace_id} span_id={span_id}{end}',
     // The fields shown in the message above are hidden here to avoid printing them twice.
-    ignore: 'pid,hostname,service,mode,context,reqId,req,res,responseTime',
+    ignore: 'pid,hostname,service,mode,context,reqId,req,res,responseTime,trace_id,span_id',
   },
 };
 
+@Global()
 @Module({
   imports: [
     // Telemetry is only sent when both Observe credentials are configured.
@@ -47,6 +55,7 @@ const devTransport: TransportSingleOptions = {
           base: { service: 'orderflow', mode: describeMode() },
           ...(config.getOrThrow<string>('nodeEnv') === 'development' ? { transport: devTransport } : {}),
           quietReqLogger: true,
+          mixin: () => currentTraceIds() ?? {},
           autoLogging: { ignore: (req) => req.url?.startsWith('/api/v1/health') ?? false },
           redact: {
             paths: [
@@ -54,9 +63,11 @@ const devTransport: TransportSingleOptions = {
               'password',
               'passwordHash',
               'accessToken',
+              'otp',
               '*.password',
               '*.passwordHash',
               '*.accessToken',
+              '*.otp',
             ],
             censor: '[Redacted]',
           },
@@ -72,6 +83,13 @@ const devTransport: TransportSingleOptions = {
         },
       }),
     }),
+    OutboxModule,
   ],
+  providers: [MetricsService, MetricsServerService, MetricsSnapshotService, HttpMetricsMiddleware, TracingLifecycle],
+  exports: [MetricsService],
 })
-export class ObserveModule { }
+export class ObserveModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(HttpMetricsMiddleware).forRoutes('{*path}');
+  }
+}

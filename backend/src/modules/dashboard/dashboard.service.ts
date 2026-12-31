@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   OrderItemStatus,
   OrderStatus,
@@ -10,6 +10,7 @@ import {
 import { serializeMoney } from '../../common/money.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
 import type { DashboardOverviewQueryDto, DashboardPeriod } from './dto/dashboard-overview-query.dto.js';
 import type { DashboardOverviewResponseDto } from './dto/dashboard-overview-response.dto.js';
 
@@ -18,9 +19,11 @@ const CACHE_KEY_PREFIX = 'orderflow:dashboard:overview:v1:';
 const CACHE_TTL_MIN_SECONDS = 60;
 const CACHE_TTL_MAX_SECONDS = 180;
 const REDIS_TIMEOUT_MS = 400;
-const LOCK_TTL_MS = 10_000;
-const LOCK_WAIT_MS = 50;
-const LOCK_WAIT_ATTEMPTS = 8;
+const AGGREGATION_TIMEOUT_MS = 15_000;
+const LOCK_TTL_MS = 20_000;
+const LOCK_WAIT_MIN_MS = 40;
+const LOCK_WAIT_MAX_MS = 80;
+const LOCK_WAIT_BUDGET_MS = 18_000;
 const MAX_CUSTOM_RANGE_MS = 365 * 24 * 60 * 60 * 1000;
 const PRODUCT_TYPES: ProductType[] = [ProductType.DIGITAL, ProductType.SUBSCRIPTION, ProductType.PHYSICAL];
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,6 +76,7 @@ export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {}
 
   async getOverview(query: DashboardOverviewQueryDto): Promise<DashboardOverviewResponseDto> {
@@ -81,8 +85,12 @@ export class DashboardService {
     const cacheKey = `${CACHE_KEY_PREFIX}${range.cacheHash}`;
 
     const cached = await this.readCache(cacheKey);
-    if (cached.unavailable) this.logRedisFallback(range, cached.error);
+    if (cached.unavailable) {
+      this.metrics?.recordCache('fallback');
+      this.logRedisFallback(range, cached.error);
+    }
     if (cached.value) {
+      this.metrics?.recordCache('hit');
       this.logger.log({
         msg: 'Dashboard cache hit',
         context: DashboardService.name,
@@ -94,6 +102,7 @@ export class DashboardService {
       return cached.value;
     }
 
+    this.metrics?.recordCache('miss');
     this.logger.log({
       msg: 'Dashboard cache miss',
       context: DashboardService.name,
@@ -103,7 +112,7 @@ export class DashboardService {
       to: range.to.toISOString(),
     });
 
-    const lock = await this.tryAcquireLock(cacheKey);
+    let lock = await this.tryAcquireLock(cacheKey);
     try {
       if (lock) {
         const raced = await this.readCache(cacheKey);
@@ -111,6 +120,18 @@ export class DashboardService {
       } else {
         const waited = await this.waitForCache(cacheKey);
         if (waited) return waited;
+        lock = await this.tryAcquireLock(cacheKey);
+        if (lock) {
+          const raced = await this.readCache(cacheKey);
+          if (raced.value) return raced.value;
+        } else {
+          const latest = await this.readCache(cacheKey);
+          if (latest.value) return latest.value;
+          if (!latest.unavailable) {
+            const late = await this.waitForCache(cacheKey, 2_000);
+            if (late) return late;
+          }
+        }
       }
 
       const aggregationStarted = Date.now();
@@ -274,7 +295,7 @@ export class DashboardService {
       {
         isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
         maxWait: 5_000,
-        timeout: 15_000,
+        timeout: AGGREGATION_TIMEOUT_MS,
       },
     );
   }
@@ -283,7 +304,7 @@ export class DashboardService {
     cacheKey: string,
   ): Promise<{ value: DashboardOverviewResponseDto | null; unavailable: boolean; error?: string }> {
     try {
-      const raw = await withTimeout(this.redis.client.get(cacheKey), REDIS_TIMEOUT_MS);
+      const raw = await this.redis.recordRedis('get', () => withTimeout(this.redis.client.get(cacheKey), REDIS_TIMEOUT_MS));
       if (!raw) return { value: null, unavailable: false };
       return { value: parseCachedOverview(raw), unavailable: false };
     } catch (error) {
@@ -314,8 +335,11 @@ export class DashboardService {
   ): Promise<void> {
     const ttl = randomCacheTtlSeconds();
     try {
-      await withTimeout(this.redis.client.set(cacheKey, JSON.stringify(overview), 'EX', ttl), REDIS_TIMEOUT_MS);
+      await this.redis.recordRedis('set', () =>
+        withTimeout(this.redis.client.set(cacheKey, JSON.stringify(overview), 'EX', ttl), REDIS_TIMEOUT_MS),
+      );
     } catch (error) {
+      this.metrics?.recordCache('fallback');
       this.logger.warn({
         msg: 'Dashboard Redis fallback',
         context: DashboardService.name,
@@ -333,20 +357,32 @@ export class DashboardService {
       const lock = this.redis.createLock(`dashboard:overview:${cacheKey.slice(CACHE_KEY_PREFIX.length)}`, LOCK_TTL_MS, {
         retryAttempts: 0,
       });
-      const handle = await withTimeout(lock.acquire(), REDIS_TIMEOUT_MS);
-      return {
-        release: async () => {
-          await withTimeout(lock.release(handle), REDIS_TIMEOUT_MS).catch(() => undefined);
-        },
-      };
+      const acquirePromise = lock.acquire();
+      try {
+        const handle = await withTimeout(acquirePromise, REDIS_TIMEOUT_MS);
+        return {
+          release: async () => {
+            await withTimeout(lock.release(handle), REDIS_TIMEOUT_MS).catch(() => undefined);
+          },
+        };
+      } catch {
+        void acquirePromise
+          .then((handle) => lock.release(handle))
+          .catch(() => undefined);
+        return null;
+      }
     } catch {
       return null;
     }
   }
 
-  private async waitForCache(cacheKey: string): Promise<DashboardOverviewResponseDto | null> {
-    for (let attempt = 0; attempt < LOCK_WAIT_ATTEMPTS; attempt += 1) {
-      await sleep(LOCK_WAIT_MS);
+  private async waitForCache(
+    cacheKey: string,
+    budgetMs = LOCK_WAIT_BUDGET_MS,
+  ): Promise<DashboardOverviewResponseDto | null> {
+    const deadline = Date.now() + budgetMs;
+    while (Date.now() < deadline) {
+      await sleep(jitterWaitMs());
       const cached = await this.readCache(cacheKey);
       if (cached.value) return cached.value;
       if (cached.unavailable) return null;
@@ -594,6 +630,10 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function jitterWaitMs(): number {
+  return LOCK_WAIT_MIN_MS + Math.floor(Math.random() * (LOCK_WAIT_MAX_MS - LOCK_WAIT_MIN_MS + 1));
 }
 
 function sleep(ms: number): Promise<void> {

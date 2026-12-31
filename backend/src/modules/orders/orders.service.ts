@@ -22,6 +22,14 @@ import { addMoney, multiplyMoney, serializeMoney } from '../../common/money.js';
 import { paginated, paginationArgs, type PaginatedResult } from '../../common/pagination.js';
 import { isPrismaUniqueViolation, uniqueConstraintMatches } from '../../common/prisma-errors.js';
 import { OutboxService } from '../../infrastructure/outbox/services/outbox.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import {
+  SPAN_ORDER_CREATE,
+  SPAN_ORDER_IDEMPOTENCY,
+  SPAN_ORDER_PERSIST,
+  SPAN_ORDER_VALIDATE,
+} from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 import {
   OUTBOX_AGGREGATE_PAYMENT,
   OUTBOX_EVENT_PAYMENT_REQUESTED,
@@ -59,12 +67,30 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly outbox: OutboxService,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {}
 
   async create(
     dto: CreateOrderDto,
     idempotencyKeyHeader: string | undefined,
     context: CreateOrderContext = {},
+  ): Promise<CreateOrderResult> {
+    return withSpan(SPAN_ORDER_CREATE, async (span) => {
+      span.setAttribute('order.item_count', dto.items.length);
+      const result = await this.createInner(dto, idempotencyKeyHeader, context);
+      span.setAttributes({
+        'order.id': result.order.id,
+        'order.status': result.order.status,
+        'order.idempotency.outcome': result.created ? 'created' : 'replay',
+      });
+      return result;
+    });
+  }
+
+  private async createInner(
+    dto: CreateOrderDto,
+    idempotencyKeyHeader: string | undefined,
+    context: CreateOrderContext,
   ): Promise<CreateOrderResult> {
     const started = Date.now();
     const idempotencyKey = this.requireIdempotencyKey(idempotencyKeyHeader);
@@ -75,11 +101,15 @@ export class OrdersService {
     this.logger.log(`Order creation started ${logFields}`);
 
     // Replay must succeed even if products later change price or become inactive.
-    const existing = await this.findIdempotentOrder(dto.customerId, idempotencyKey);
+    const existing = await withSpan(SPAN_ORDER_IDEMPOTENCY, () => this.findIdempotentOrder(dto.customerId, idempotencyKey));
     if (existing) return this.resolveExisting(existing, requestHash, dto, context, started);
 
     try {
-      const created = await this.prisma.$transaction(async (tx) => this.createInTransaction(tx, dto, idempotencyKey, requestHash, context));
+      const created = await withSpan(SPAN_ORDER_PERSIST, () =>
+        this.prisma.$transaction(async (tx) => this.createInTransaction(tx, dto, idempotencyKey, requestHash, context)),
+      );
+      this.metrics?.recordOrderCreated();
+      this.metrics?.recordOrderTransition('NONE', created.status);
       this.logger.log(`Order created orderId=${created.id} ${this.logFields(dto, context, started)}`);
       return { created: true, order: created };
     } catch (error) {
@@ -274,6 +304,16 @@ export class OrdersService {
     requestHash: string,
     context: CreateOrderContext,
   ): Promise<OrderCreatedResponseDto> {
+    return withSpan(SPAN_ORDER_VALIDATE, async () => this.createValidated(tx, dto, idempotencyKey, requestHash, context));
+  }
+
+  private async createValidated(
+    tx: Prisma.TransactionClient,
+    dto: CreateOrderDto,
+    idempotencyKey: string,
+    requestHash: string,
+    context: CreateOrderContext,
+  ): Promise<OrderCreatedResponseDto> {
     const customer = await tx.customer.findUnique({ where: { id: dto.customerId } });
     if (!customer) throw new NotFoundException('Customer not found');
 
@@ -415,10 +455,12 @@ export class OrdersService {
     started: number,
   ): CreateOrderResult {
     if (existing.requestHash !== requestHash) {
+      this.metrics?.recordIdempotency('conflict');
       this.logger.warn(`Idempotency conflict orderId=${existing.id} ${this.logFields(dto, context, started)}`);
       throw new ConflictException('Idempotency-Key was already used with a different request');
     }
 
+    this.metrics?.recordIdempotency('replay');
     this.logger.log(`Idempotent order replay orderId=${existing.id} ${this.logFields(dto, context, started)}`);
     return { created: false, order: this.toCreatedResponse(existing) };
   }

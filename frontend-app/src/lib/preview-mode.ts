@@ -1,6 +1,6 @@
 const STORAGE_KEY = "orderflow.previewMode";
 
-export function envPreviewEnabled(): boolean {
+function envPreviewEnabled(): boolean {
   return process.env.NEXT_PUBLIC_PREVIEW_MODE === "true";
 }
 

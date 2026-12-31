@@ -34,7 +34,7 @@ export const ORDER_STATUSES: OrderStatus[] = [
   "CANCELLED",
 ];
 
-export const PAYMENT_STATUSES: PaymentStatus[] = ["PENDING", "PROCESSING", "SUCCEEDED", "FAILED", "TIMEOUT"];
+export const PAYMENT_STATUSES: PaymentStatus[] = ["PENDING", "PROCESSING", "SUCCEEDED", "FAILED", "TIMEOUT", "CANCELLED"];
 
 export const ITEM_STATUSES: OrderItemStatus[] = [
   "PENDING",

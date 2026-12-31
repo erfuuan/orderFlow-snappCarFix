@@ -43,6 +43,7 @@ enum PaymentStatus {
   SUCCEEDED
   FAILED
   TIMEOUT
+  CANCELLED
 
   @@map("payment_status")
 }
@@ -155,6 +156,7 @@ model Product {
   subscriptions            Subscription[]
 
   @@index([type, status])
+  @@index([createdAt, id])
   @@map("products")
 }
 
@@ -202,6 +204,8 @@ model Payment {
   @@index([status, updatedAt])
   @@index([status, processingExpiresAt])
   @@index([status, nextRetryAt])
+  @@index([createdAt, id])
+  @@index([status, createdAt])
   @@map("payments")
 }
 
@@ -237,6 +241,7 @@ model OrderItem {
   @@index([productId])
   @@index([status, nextRetryAt])
   @@index([status, processingExpiresAt])
+  @@index([status, updatedAt])
   @@map("order_items")
 }
 
@@ -253,6 +258,7 @@ model Shipment {
   orderItem     OrderItem      @relation(fields: [orderItemId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([status, createdAt])
+  @@index([createdAt, id])
   @@map("shipments")
 }
 
@@ -295,6 +301,7 @@ model Inventory {
   product           Product                @relation(fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   reservations      InventoryReservation[]
 
+  @@index([updatedAt, id])
   @@map("inventories")
 }
 
@@ -332,6 +339,7 @@ model DigitalEntitlement {
 
   @@index([customerId, productId])
   @@index([customerId, status])
+  @@index([grantedAt, id])
   @@map("digital_entitlements")
 }
 
@@ -352,6 +360,7 @@ model Subscription {
   @@index([customerId, status])
   @@index([status, expiresAt])
   @@index([productId])
+  @@index([createdAt, id])
   @@map("subscriptions")
 }
 
@@ -389,5 +398,6 @@ model OutboxEvent {
 
   @@index([status, nextRetryAt])
   @@index([status, processingExpiresAt])
+  @@index([aggregateId, eventType, status])
   @@map("outbox_events")
 }

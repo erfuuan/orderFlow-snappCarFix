@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   HttpException,
   HttpStatus,
   Logger,
@@ -17,8 +18,20 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { describeError } from '../../common/describe-error.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
+import { CurrentCustomer } from '../auth/decorators/current-customer.decorator.js';
+import type { AuthCustomerDto } from '../auth/dto/auth-response.dto.js';
+import { OrderCancelService } from './order-cancel.service.js';
+import { OrderRetryService } from './order-retry.service.js';
 import { OrdersService } from './orders.service.js';
-import { ApiCreateOrder, ApiGetOrder, ApiListOrders, ApiOrders } from './orders.swagger.js';
+import {
+  ApiCancelOrder,
+  ApiCreateOrder,
+  ApiGetOrder,
+  ApiListOrders,
+  ApiOrders,
+  ApiRetryOrder,
+  ApiRetryOrderItem,
+} from './orders.swagger.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { ListOrdersQueryDto } from './dto/list-orders-query.dto.js';
 
@@ -36,6 +49,8 @@ export class OrdersController {
 
   constructor(
     private readonly ordersService: OrdersService,
+    private readonly orderRetry: OrderRetryService,
+    private readonly orderCancel: OrderCancelService,
     private readonly redis: RedisService,
     private readonly config: ConfigService,
   ) {}
@@ -65,6 +80,31 @@ export class OrdersController {
   @ApiGetOrder()
   getById(@Param('id', ParseUUIDPipe) id: string) {
     return this.ordersService.getById(id);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @ApiCancelOrder()
+  cancelOrder(@Param('id', ParseUUIDPipe) id: string, @CurrentCustomer() customer: AuthCustomerDto) {
+    return this.orderCancel.cancel(id, customer.id);
+  }
+
+  @Post(':id/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiRetryOrder()
+  retryOrder(@Param('id', ParseUUIDPipe) id: string, @CurrentCustomer() customer: AuthCustomerDto) {
+    return this.orderRetry.retryOrder(id, customer.id);
+  }
+
+  @Post(':id/items/:itemId/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiRetryOrderItem()
+  retryItem(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @CurrentCustomer() customer: AuthCustomerDto,
+  ) {
+    return this.orderRetry.retryItem(id, itemId, customer.id);
   }
 
   private async assertCreateRateLimit(remoteAddress: string | undefined): Promise<void> {

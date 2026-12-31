@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Channel, ConsumeMessage } from 'amqplib';
 import { describeError } from '../../common/describe-error.js';
@@ -27,6 +27,8 @@ import {
   validateSubscriptionFulfillmentEnvelope,
 } from '../fulfillment/fulfillment-message.js';
 import { ORDERFLOW_DLX_EXCHANGE, ORDERFLOW_RETRY_EXCHANGE } from '../payments/payment.constants.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import { recordMessagingDisposition } from '../../infrastructure/observe/tracing/tracing.service.js';
 import { SubscriptionWorkerService } from './subscription-worker.service.js';
 
 @Injectable()
@@ -40,6 +42,7 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
     private readonly producer: RabbitmqProducer,
     private readonly worker: SubscriptionWorkerService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readFulfillmentSettings(config);
     this.consumerHost.register({
@@ -81,6 +84,8 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
     try {
       if (this.stopping || !this.worker.isAcceptingWork()) {
         channel.nack(message, false, true);
+        this.metrics?.recordRabbitDisposition('subscription', 'requeue');
+        recordMessagingDisposition('requeue');
         return;
       }
 
@@ -119,6 +124,8 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
       const result = await this.worker.processRequested(envelope);
       if (result.action === 'ack') {
         channel.ack(message);
+        this.metrics?.recordRabbitDisposition('subscription', 'ack');
+        recordMessagingDisposition('ack');
         return;
       }
       if (result.action === 'dlq') {
@@ -171,6 +178,8 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
         },
       });
       channel.ack(message);
+      this.metrics?.recordRabbitDisposition('subscription', 'retry');
+      recordMessagingDisposition('retry');
       this.logger.warn({
         msg: 'Subscription transport retry scheduled',
         context: SubscriptionConsumer.name,
@@ -189,7 +198,7 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
         errorCode: 'RETRY_PUBLISH_FAILED',
         err: describeError(error),
       });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs);
+      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs, 'subscription');
     }
   }
 
@@ -221,6 +230,8 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
         },
       });
       channel.ack(message);
+      this.metrics?.recordRabbitDisposition('subscription', 'dlq');
+      recordMessagingDisposition('dlq');
       this.logger.error({
         msg: 'Subscription fulfillment message dead-lettered',
         context: SubscriptionConsumer.name,
@@ -240,7 +251,7 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
         errorCode: 'DLQ_PUBLISH_FAILED',
         err: describeError(publishError),
       });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs);
+      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs, 'subscription');
     }
   }
 }

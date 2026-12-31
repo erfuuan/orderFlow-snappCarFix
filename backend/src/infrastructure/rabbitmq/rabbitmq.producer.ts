@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ConfirmChannel, Message, Options } from 'amqplib';
 import { describeError } from '../../common/describe-error.js';
+import { monotonicSeconds } from '../observe/metrics/metrics.constants.js';
+import { MetricsService } from '../observe/metrics/metrics.service.js';
 import {
   ORDERFLOW_EVENTS_EXCHANGE,
   ORDERFLOW_PAYMENT_QUEUE,
@@ -11,6 +13,9 @@ import {
 import { RabbitmqPublishError } from './rabbitmq.errors.js';
 import { RabbitmqService } from './rabbitmq.service.js';
 import { declareOrderflowTopology } from './rabbitmq.topology.js';
+import { injectTraceContextIntoHeaders } from '../observe/tracing/trace-context.js';
+import { markSpanError, withSpan } from '../observe/tracing/tracing.service.js';
+import { SpanKind } from '@opentelemetry/api';
 
 const PUBLISH_ATTEMPT_HEADER = 'x-publish-attempt-id';
 
@@ -50,6 +55,7 @@ export class RabbitmqProducer implements OnModuleDestroy {
   constructor(
     private readonly rabbitmq: RabbitmqService,
     private readonly config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.rabbitmq.onConnect(async (connection) => {
       this.replacing = true;
@@ -105,79 +111,112 @@ export class RabbitmqProducer implements OnModuleDestroy {
     content: Buffer,
     options: Options.Publish,
   ): Promise<void> {
-    const channel = this.channel;
-    if (!channel || !this.rabbitmq.isReady()) {
-      throw new RabbitmqPublishError('RabbitMQ producer is not available', 'UNAVAILABLE');
-    }
+    return withSpan(
+      `rabbitmq.publish ${routingKey}`,
+      async (span) => {
+        span.setAttributes({
+          'messaging.system': 'rabbitmq',
+          'messaging.destination': exchange,
+          'messaging.rabbitmq.routing_key': routingKey,
+        });
+        const started = monotonicSeconds();
+        const channel = this.channel;
+        if (!channel || !this.rabbitmq.isReady()) {
+          this.metrics?.recordRabbitPublish('failure', Math.max(0, monotonicSeconds() - started));
+          markSpanError(span);
+          throw new RabbitmqPublishError('RabbitMQ producer is not available', 'UNAVAILABLE');
+        }
 
-    await this.waitForDrain(channel);
-    if (this.channel !== channel || !this.rabbitmq.isReady()) {
-      throw new RabbitmqPublishError('RabbitMQ producer is not available', 'UNAVAILABLE');
-    }
+        try {
+          await this.waitForDrain(channel);
+          if (this.channel !== channel || !this.rabbitmq.isReady()) {
+            throw new RabbitmqPublishError('RabbitMQ producer is not available', 'UNAVAILABLE');
+          }
 
-    const attemptId = randomUUID();
-    const timeoutMs = this.config.getOrThrow<number>('outbox.publishConfirmTimeoutMs');
+          const attemptId = randomUUID();
+          const timeoutMs = this.config.getOrThrow<number>('outbox.publishConfirmTimeoutMs');
+          const headers = injectTraceContextIntoHeaders(options.headers);
 
-    await new Promise<void>((resolve, reject) => {
-      const pending: PendingPublish = {
-        attemptId,
-        settled: false,
-        returned: false,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          this.settle(attemptId, new RabbitmqPublishError('Timed out waiting for RabbitMQ confirm', 'TIMEOUT'));
-        }, timeoutMs),
-      };
-      this.pending.set(attemptId, pending);
+          await new Promise<void>((resolve, reject) => {
+            const pending: PendingPublish = {
+              attemptId,
+              settled: false,
+              returned: false,
+              resolve,
+              reject,
+              timer: setTimeout(() => {
+                this.settle(attemptId, new RabbitmqPublishError('Timed out waiting for RabbitMQ confirm', 'TIMEOUT'));
+              }, timeoutMs),
+            };
+            this.pending.set(attemptId, pending);
 
-      try {
-        const written = channel.publish(
-          exchange,
-          routingKey,
-          content,
-          {
-            persistent: true,
-            mandatory: true,
-            contentType: 'application/json',
-            timestamp: Math.floor(Date.now() / 1000),
-            ...options,
-            headers: {
-              ...options.headers,
-              [PUBLISH_ATTEMPT_HEADER]: attemptId,
-            },
-          },
-          (error: Error | null) => {
-            const current = this.pending.get(attemptId);
-            if (!current || current.settled) return;
-            if (error) {
-              this.settle(attemptId, new RabbitmqPublishError(error.message || 'message nacked', 'NACK'));
-              return;
-            }
-            // Returns are delivered before confirms, but a short turn of the event loop
-            // keeps a late return from being treated as a successful publication.
-            setImmediate(() => {
-              const latest = this.pending.get(attemptId);
-              if (!latest || latest.settled) return;
-              if (latest.returned) {
-                this.settle(
-                  attemptId,
-                  new RabbitmqPublishError('RabbitMQ returned an unroutable mandatory message', 'UNROUTABLE'),
-                );
-                return;
+            let drainAlreadyFired = false;
+            const onDrain = () => {
+              drainAlreadyFired = true;
+            };
+            channel.once('drain', onDrain);
+            try {
+              const written = channel.publish(
+                exchange,
+                routingKey,
+                content,
+                {
+                  persistent: true,
+                  mandatory: true,
+                  contentType: 'application/json',
+                  timestamp: Math.floor(Date.now() / 1000),
+                  ...options,
+                  headers: {
+                    ...headers,
+                    [PUBLISH_ATTEMPT_HEADER]: attemptId,
+                  },
+                },
+                (error: Error | null) => {
+                  const current = this.pending.get(attemptId);
+                  if (!current || current.settled) return;
+                  if (error) {
+                    this.settle(attemptId, new RabbitmqPublishError(error.message || 'message nacked', 'NACK'));
+                    return;
+                  }
+                  // Returns are delivered before confirms, but a short turn of the event loop
+                  // keeps a late return from being treated as a successful publication.
+                  setImmediate(() => {
+                    const latest = this.pending.get(attemptId);
+                    if (!latest || latest.settled) return;
+                    if (latest.returned) {
+                      this.settle(
+                        attemptId,
+                        new RabbitmqPublishError('RabbitMQ returned an unroutable mandatory message', 'UNROUTABLE'),
+                      );
+                      return;
+                    }
+                    this.settle(attemptId);
+                  });
+                },
+              );
+              if (written) {
+                channel.off('drain', onDrain);
+              } else if (drainAlreadyFired) {
+                channel.off('drain', onDrain);
+              } else {
+                channel.off('drain', onDrain);
+                this.markBackpressured(channel);
               }
-              this.settle(attemptId);
-            });
-          },
-        );
-        if (!written) this.markBackpressured(channel);
-      } catch (error) {
-        this.settle(
-          attemptId,
-          new RabbitmqPublishError(describeError(error), 'CLOSED'),
-        );
-      }
-    });
+            } catch (error) {
+              channel.off('drain', onDrain);
+              this.settle(attemptId, new RabbitmqPublishError(describeError(error), 'CLOSED'));
+            }
+          });
+          span.setAttribute('messaging.rabbitmq.confirm', 'confirmed');
+          this.metrics?.recordRabbitPublish('confirmed', Math.max(0, monotonicSeconds() - started));
+        } catch (error) {
+          this.metrics?.recordRabbitPublish('failure', Math.max(0, monotonicSeconds() - started));
+          markSpanError(span);
+          throw error;
+        }
+      },
+      { kind: SpanKind.PRODUCER },
+    );
   }
 
   async onModuleDestroy(): Promise<void> {

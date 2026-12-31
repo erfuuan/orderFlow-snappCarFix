@@ -174,6 +174,17 @@ describe('PaymentWorkerService', () => {
     expect(provider.charge).not.toHaveBeenCalled();
   });
 
+  it('acks delayed payment messages for cancelled orders without charging', async () => {
+    payments.loadContext.mockResolvedValue({
+      payment: { status: 'CANCELLED' },
+      order: { id: envelope.payload.orderId, status: 'CANCELLED' },
+    });
+    await expect(worker.processRequested(envelope)).resolves.toEqual({ action: 'ack' });
+    expect(payments.recordTerminalMessage).toHaveBeenCalledWith(envelope.messageId);
+    expect(payments.claimForCharge).not.toHaveBeenCalled();
+    expect(provider.charge).not.toHaveBeenCalled();
+  });
+
   it('reconciles a claimed timeout using getPaymentStatus', async () => {
     provider.getPaymentStatus.mockResolvedValue({ status: 'SUCCEEDED' });
     await worker.reconcileClaimed(claimed({ reconciliationAttempts: 1 }), envelope.correlationId);

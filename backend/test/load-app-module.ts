@@ -7,7 +7,7 @@ export async function loadAppModule(flag: string) {
   return import('../src/app.module.js');
 }
 
-/** Keeps HTTP/worker e2e from consuming shared digital or subscription fulfillment queues. */
+/** Keeps HTTP/worker e2e from consuming shared digital, subscription or physical fulfillment queues. */
 export async function withoutSharedDigitalConsumer(builder: TestingModuleBuilder): Promise<TestingModuleBuilder> {
   return withoutSharedFulfillmentConsumers(builder);
 }
@@ -15,15 +15,16 @@ export async function withoutSharedDigitalConsumer(builder: TestingModuleBuilder
 export async function withoutSharedFulfillmentConsumers(builder: TestingModuleBuilder): Promise<TestingModuleBuilder> {
   const { DigitalConsumer } = await import('../src/modules/digital/digital-consumer.js');
   const { SubscriptionConsumer } = await import('../src/modules/subscriptions/subscription-consumer.js');
+  const { PhysicalConsumer } = await import('../src/modules/physical/physical-consumer.js');
+  const stub = {
+    onModuleInit() {},
+    async onModuleDestroy() {},
+  };
   return builder
     .overrideProvider(DigitalConsumer)
-    .useValue({
-      onModuleInit() {},
-      async onModuleDestroy() {},
-    })
+    .useValue(stub)
     .overrideProvider(SubscriptionConsumer)
-    .useValue({
-      onModuleInit() {},
-      async onModuleDestroy() {},
-    });
+    .useValue(stub)
+    .overrideProvider(PhysicalConsumer)
+    .useValue(stub);
 }

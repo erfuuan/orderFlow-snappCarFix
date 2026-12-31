@@ -1,3 +1,4 @@
+import { startTracing } from './infrastructure/observe/tracing/tracing.sdk.js';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
@@ -13,6 +14,9 @@ const options = { bufferLogs: true, abortOnError: false, instrument: ObserveInst
 const shutdownSignals = ['SIGINT', 'SIGTERM'];
 
 async function bootstrap(): Promise<void> {
+  // Fallback when the process was started without --import. Auto-instrumentation
+  // still requires the preload launcher so instrumented libraries load afterwards.
+  startTracing();
   // Validate flags before feature modules read them at import time.
   getAppMode();
   loadEnv();

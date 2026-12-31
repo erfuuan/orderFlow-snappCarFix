@@ -9,7 +9,7 @@ describe('RedisService', () => {
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     service = new RedisService({
       getOrThrow: (key: string) =>
-        ({ 'redis.host': 'localhost', 'redis.port': 6379, 'redis.password': 'secret' })[key],
+        ({ 'redis.host': 'localhost', 'redis.port': 6379, 'redis.password': 'secret', 'redis.db': 0 })[key],
     } as ConfigService);
   });
 

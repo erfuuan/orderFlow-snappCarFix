@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
 import { OrderItemStatus, Prisma, ProductType } from '../../database/generated/client.js';
@@ -22,6 +22,15 @@ import {
   PermanentSubscriptionFulfillmentError,
   SubscriptionsService,
 } from './subscriptions.service.js';
+import { normalizeFailureReason } from '../../infrastructure/observe/metrics/metrics.constants.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import {
+  SPAN_FULFILLMENT_CLAIM,
+  SPAN_FULFILLMENT_FINALIZE,
+  SPAN_SUBSCRIPTION_ACTIVATE,
+  SPAN_SUBSCRIPTION_PROCESS,
+} from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { recordBusinessOutcome, setWorkerRole, withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 
 export type SubscriptionHandleResult =
   | { action: 'ack' }
@@ -41,6 +50,7 @@ export class SubscriptionWorkerService {
     private readonly subscriptions: SubscriptionsService,
     private readonly redis: RedisService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readFulfillmentSettings(config);
   }
@@ -54,6 +64,24 @@ export class SubscriptionWorkerService {
   }
 
   async processRequested(envelope: SubscriptionFulfillmentEnvelope): Promise<SubscriptionHandleResult> {
+    return withSpan(SPAN_SUBSCRIPTION_PROCESS, async (span) => {
+      setWorkerRole('subscription');
+      span.setAttributes({
+        'order.id': envelope.payload.orderId,
+        'order.item.id': envelope.payload.orderItemId,
+        'product.type': ProductType.SUBSCRIPTION,
+      });
+      const result = await this.processRequestedInner(envelope);
+      span.setAttribute('messaging.disposition', result.action);
+      if (result.action === 'retry' || result.action === 'dlq') {
+        span.setAttribute('fulfillment.outcome', result.action);
+        recordBusinessOutcome(result.action, { 'fulfillment.outcome': result.action });
+      }
+      return result;
+    });
+  }
+
+  private async processRequestedInner(envelope: SubscriptionFulfillmentEnvelope): Promise<SubscriptionHandleResult> {
     const started = Date.now();
     const { messageId, correlationId, payload } = envelope;
     const logBase = {
@@ -68,6 +96,8 @@ export class SubscriptionWorkerService {
 
     try {
       if (await this.fulfillment.hasProcessedMessage(SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME, messageId)) {
+        this.metrics?.recordRabbitDuplicate('subscription');
+        recordBusinessOutcome('duplicate', { 'fulfillment.outcome': 'duplicate' });
         this.logger.log({ msg: 'Duplicate subscription fulfillment message detected', ...logBase });
         return { action: 'ack' };
       }
@@ -101,16 +131,18 @@ export class SubscriptionWorkerService {
       }
 
       return await this.withItemLock(payload.orderItemId, logBase, async () => {
-        const claim = await this.fulfillment.claimItem({
-          orderId: payload.orderId,
-          orderItemId: payload.orderItemId,
-          expectedProductType: ProductType.SUBSCRIPTION,
-          consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
-          messageId,
-          leaseDurationMs: this.settings.processingLeaseMs,
-          correlationId,
-          expectedAttempts: envelope.payload.expectedAttempts ?? 0,
-        });
+        const claim = await withSpan(SPAN_FULFILLMENT_CLAIM, () =>
+          this.fulfillment.claimItem({
+            orderId: payload.orderId,
+            orderItemId: payload.orderItemId,
+            expectedProductType: ProductType.SUBSCRIPTION,
+            consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
+            messageId,
+            leaseDurationMs: this.settings.processingLeaseMs,
+            correlationId,
+            expectedAttempts: envelope.payload.expectedAttempts ?? 0,
+          }),
+        );
 
         if (claim.kind === 'already-processed') return { action: 'ack' };
         if (claim.kind === 'missing' || claim.kind === 'invalid-relationship') {
@@ -178,7 +210,12 @@ export class SubscriptionWorkerService {
           maxAttempts: claim.claimed.maxAttempts,
           itemStatus: claim.claimed.status,
         });
-        return this.executeClaimed(claim.claimed, envelope, started);
+        this.metrics?.incFulfillmentActive(ProductType.SUBSCRIPTION);
+        try {
+          return await this.executeClaimed(claim.claimed, envelope, started);
+        } finally {
+          this.metrics?.decFulfillmentActive(ProductType.SUBSCRIPTION);
+        }
       });
     } catch (error) {
       if (error instanceof PermanentSubscriptionFulfillmentError) {
@@ -202,31 +239,39 @@ export class SubscriptionWorkerService {
   ): Promise<SubscriptionHandleResult> {
     try {
       const applied = await this.prisma.$transaction(async (tx) => {
-        const purchase = await this.subscriptions.applyPurchase(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-        });
-        const completed = await this.fulfillment.completeOwnedItem(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-          metadata: {
-            productType: ProductType.SUBSCRIPTION,
-            subscriptionId: purchase.subscriptionId,
-            subscriptionActivationId: purchase.subscriptionActivationId,
-            activationType: purchase.activationType,
-            durationDays: purchase.durationDays,
-            previousExpiresAt: purchase.previousExpiresAt?.toISOString() ?? null,
-            newExpiresAt: purchase.newExpiresAt.toISOString(),
-          },
-        });
+        const purchase = await withSpan(SPAN_SUBSCRIPTION_ACTIVATE, () =>
+          this.subscriptions.applyPurchase(tx, {
+            orderId: claimed.orderId,
+            orderItemId: claimed.id,
+            processingToken: claimed.processingToken,
+          }),
+        );
+        const completed = await withSpan(SPAN_FULFILLMENT_FINALIZE, () =>
+          this.fulfillment.completeOwnedItem(tx, {
+            orderId: claimed.orderId,
+            orderItemId: claimed.id,
+            processingToken: claimed.processingToken,
+            consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
+            messageId: envelope.messageId,
+            correlationId: envelope.correlationId,
+            metadata: {
+              productType: ProductType.SUBSCRIPTION,
+              subscriptionId: purchase.subscriptionId,
+              subscriptionActivationId: purchase.subscriptionActivationId,
+              activationType: purchase.activationType,
+              durationDays: purchase.durationDays,
+              previousExpiresAt: purchase.previousExpiresAt?.toISOString() ?? null,
+              newExpiresAt: purchase.newExpiresAt.toISOString(),
+            },
+          }),
+        );
         if (completed !== 'finalized') throw new OwnershipLostError();
         return purchase;
       });
+
+      this.metrics?.recordFulfillmentOutcome(ProductType.SUBSCRIPTION, 'success', 'none', Math.max(0, (Date.now() - started) / 1000));
+      recordBusinessOutcome('success', { 'fulfillment.outcome': 'success' });
+      await this.recordTerminalOrder(claimed.orderId);
 
       const eventName =
         applied.activationType === 'INITIAL_ACTIVATION'
@@ -323,6 +368,8 @@ export class SubscriptionWorkerService {
       if (outcome !== 'finalized') {
         return { action: 'retry', reason: 'Fulfillment ownership was lost before retry scheduling' };
       }
+      this.metrics?.recordFulfillmentOutcome(ProductType.SUBSCRIPTION, 'retry', 'retry', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRetryScheduled('automatic', ProductType.SUBSCRIPTION);
       this.logger.warn({
         msg: 'Subscription business retry scheduled',
         context: SubscriptionWorkerService.name,
@@ -363,6 +410,14 @@ export class SubscriptionWorkerService {
       if (outcome !== 'finalized') {
         return { action: 'retry', reason: 'Fulfillment ownership was lost before failure finalization' };
       }
+      this.metrics?.recordFulfillmentOutcome(
+        ProductType.SUBSCRIPTION,
+        'failed',
+        normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
+        Math.max(0, (Date.now() - started) / 1000),
+      );
+      if (claimed.attempts >= claimed.maxAttempts) this.metrics?.recordRetryExhausted('automatic', ProductType.SUBSCRIPTION);
+      await this.recordTerminalOrder(claimed.orderId);
       this.logger.error({
         msg: 'Subscription item failed',
         context: SubscriptionWorkerService.name,
@@ -383,6 +438,18 @@ export class SubscriptionWorkerService {
 
   private isPermanentPersistenceError(error: unknown): boolean {
     return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
+  }
+
+  private async recordTerminalOrder(orderId: string): Promise<void> {
+    if (!this.metrics) return;
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: { status: true, createdAt: true },
+    });
+    if (!order) return;
+    if (order.status === 'COMPLETED' || order.status === 'FAILED' || order.status === 'PARTIALLY_FAILED') {
+      this.metrics?.recordOrderTransition('PROCESSING', order.status, order.createdAt);
+    }
   }
 
   private async withItemLock<T>(

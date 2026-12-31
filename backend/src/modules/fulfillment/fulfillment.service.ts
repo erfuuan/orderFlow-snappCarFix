@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   OrderEventType,
   OrderItemStatus,
@@ -15,10 +16,13 @@ import { OutboxService } from '../../infrastructure/outbox/services/outbox.servi
 import {
   OUTBOX_AGGREGATE_ORDER_ITEM,
   OUTBOX_EVENT_DIGITAL_FULFILLMENT_REQUESTED,
+  OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED,
   OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED,
 } from '../../infrastructure/outbox/outbox.constants.js';
 import { OrderEventsService } from '../order-events/order-events.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
 import { OrderFinalizationService } from '../orders/order-finalization.service.js';
+import { InventoriesService } from '../inventories/inventories.service.js';
 import { FULFILLMENT_FAILURE_REASON_MAX_LENGTH } from './fulfillment.constants.js';
 
 export type FulfillmentItemRow = {
@@ -61,7 +65,7 @@ export type ClaimedFulfillmentItem = FulfillmentItemRow & {
 };
 
 export type ClaimItemResult =
-  | { kind: 'claimed'; claimed: ClaimedFulfillmentItem; context: FulfillmentContext }
+  | { kind: 'claimed'; claimed: ClaimedFulfillmentItem; context: FulfillmentContext; previousOrderStatus: OrderStatus }
   | { kind: 'already-processed' }
   | { kind: 'already-completed'; context: FulfillmentContext }
   | { kind: 'processing'; context: FulfillmentContext }
@@ -114,6 +118,9 @@ export class FulfillmentService {
     private readonly orderEvents: OrderEventsService,
     private readonly orderFinalization: OrderFinalizationService,
     private readonly outbox: OutboxService,
+    @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly inventories?: InventoriesService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {}
 
   async hasProcessedMessage(consumerName: string, messageId: string): Promise<boolean> {
@@ -145,11 +152,16 @@ export class FulfillmentService {
       select: { id: true, status: true },
     });
     if (!payment) return 'missing';
+    const leaseRows = await this.prisma.$queryRaw<Array<{ lease_valid: boolean }>>`
+      SELECT (processing_expires_at IS NOT NULL AND processing_expires_at > NOW()) AS lease_valid
+      FROM order_items
+      WHERE id = ${orderItemId}::uuid
+    `;
     return {
       order,
       payment,
       item: this.fromPrismaItem(item),
-      leaseValid: Boolean(item.processingExpiresAt && item.processingExpiresAt.getTime() > Date.now()),
+      leaseValid: leaseRows[0]?.lease_valid ?? false,
     };
   }
 
@@ -167,7 +179,7 @@ export class FulfillmentService {
     correlationId: string;
     expectedAttempts: number;
   }): Promise<ClaimItemResult> {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx): Promise<ClaimItemResult> => {
       if (input.messageId && (await this.hasProcessedMessageTx(tx, input.consumerName, input.messageId))) {
         return { kind: 'already-processed' };
       }
@@ -242,6 +254,7 @@ export class FulfillmentService {
       return {
         kind: 'claimed',
         claimed: this.toClaimed(claimed),
+        previousOrderStatus: locked.order.status,
         context: {
           ...locked,
           item: this.fromLockedItem(claimed),
@@ -252,6 +265,13 @@ export class FulfillmentService {
         },
       };
     });
+    if (result.kind === 'claimed') {
+      this.metrics?.recordFulfillmentAttempt(input.expectedProductType);
+      if (result.previousOrderStatus === OrderStatus.PAID) {
+        this.metrics?.recordOrderTransition('PAID', 'PROCESSING');
+      }
+    }
+    return result;
   }
 
   async completeOwnedItem(
@@ -422,9 +442,9 @@ export class FulfillmentService {
 
   async listRecoverableFulfillmentItems(
     limit: number,
-  ): Promise<Array<{ orderId: string; orderItemId: string; productType: ProductType; kind: 'expired' | 'retry' }>> {
+  ): Promise<Array<{ orderId: string; orderItemId: string; productType: ProductType; kind: 'expired' | 'retry' | 'pending' }>> {
     if (limit <= 0) return [];
-    return this.prisma.$queryRaw<
+    const expiredAndRetry = await this.prisma.$queryRaw<
       Array<{ orderId: string; orderItemId: string; productType: ProductType; kind: 'expired' | 'retry' }>
     >`
       SELECT order_id AS "orderId", id AS "orderItemId", product_type AS "productType",
@@ -433,12 +453,38 @@ export class FulfillmentService {
           ELSE 'retry'
         END AS kind
       FROM order_items
-      WHERE product_type IN ('DIGITAL'::product_type, 'SUBSCRIPTION'::product_type)
+      WHERE product_type IN (${Prisma.join(this.recoverableProductTypes().map((type) => Prisma.sql`${type}::product_type`))})
         AND (
           (status = 'PROCESSING'::order_item_status AND processing_expires_at <= NOW())
           OR (status = 'RETRY_PENDING'::order_item_status AND next_retry_at IS NOT NULL AND next_retry_at <= NOW())
         )
       ORDER BY COALESCE(processing_expires_at, next_retry_at) ASC, id ASC
+      LIMIT ${limit}
+    `;
+    const remaining = limit - expiredAndRetry.length;
+    if (remaining <= 0) return expiredAndRetry;
+    const stalePending = await this.listStalePendingFulfillmentItems(remaining);
+    return [...expiredAndRetry, ...stalePending];
+  }
+
+  async listStalePendingFulfillmentItems(
+    limit: number,
+  ): Promise<Array<{ orderId: string; orderItemId: string; productType: ProductType; kind: 'pending' }>> {
+    if (limit <= 0) return [];
+    const graceMs = this.pendingRecoveryGraceMs();
+    return this.prisma.$queryRaw<
+      Array<{ orderId: string; orderItemId: string; productType: ProductType; kind: 'pending' }>
+    >`
+      SELECT item.order_id AS "orderId", item.id AS "orderItemId", item.product_type AS "productType", 'pending' AS kind
+      FROM order_items AS item
+      INNER JOIN payments AS payment ON payment.order_id = item.order_id
+      INNER JOIN orders AS parent ON parent.id = item.order_id
+      WHERE item.product_type IN (${Prisma.join(this.recoverableProductTypes().map((type) => Prisma.sql`${type}::product_type`))})
+        AND item.status = 'PENDING'::order_item_status
+        AND payment.status = 'SUCCEEDED'::payment_status
+        AND parent.status IN ('PAID'::order_status, 'PROCESSING'::order_status)
+        AND item.updated_at <= NOW() - (${graceMs} * INTERVAL '1 millisecond')
+      ORDER BY item.updated_at ASC, item.id ASC
       LIMIT ${limit}
     `;
   }
@@ -451,7 +497,7 @@ export class FulfillmentService {
     return this.prisma.$transaction(async (tx) => {
       const locked = await this.lockOrderPaymentAndItem(tx, orderId, orderItemId);
       if (!locked) return 'skipped';
-      if (!isRecoverableProductType(locked.item.productType)) {
+      if (!this.isRecoverableProductType(locked.item.productType)) {
         return 'skipped';
       }
       if (locked.item.status !== OrderItemStatus.PROCESSING) return 'skipped';
@@ -460,18 +506,90 @@ export class FulfillmentService {
       if (locked.item.productType === ProductType.DIGITAL) {
         const entitlement = await tx.digitalEntitlement.findUnique({
           where: { orderItemId },
-          select: { id: true },
+          select: { id: true, customerId: true, productId: true, orderItemId: true },
         });
         if (entitlement) {
+          const matches =
+            entitlement.orderItemId === orderItemId &&
+            entitlement.customerId === locked.order.customerId &&
+            entitlement.productId === locked.item.productId;
+          if (matches) {
+            const completed = await tx.$executeRaw`
+              UPDATE order_items
+              SET
+                status = 'COMPLETED'::order_item_status,
+                completed_at = NOW(),
+                processing_token = NULL,
+                processing_expires_at = NULL,
+                next_retry_at = NULL,
+                failure_reason = NULL,
+                updated_at = NOW()
+              WHERE id = ${orderItemId}::uuid
+                AND status = 'PROCESSING'::order_item_status
+                AND processing_expires_at <= NOW()
+            `;
+            if (completed !== 1) return 'skipped';
+            await this.orderEvents.append(
+              {
+                orderId,
+                orderItemId,
+                eventType: OrderEventType.ITEM_COMPLETED,
+                previousStatus: OrderItemStatus.PROCESSING,
+                newStatus: OrderItemStatus.COMPLETED,
+                metadata: {
+                  productType: locked.item.productType,
+                  attempt: locked.item.attempts,
+                  correlationId,
+                  entitlementId: entitlement.id,
+                  reconciled: true,
+                },
+              },
+              tx,
+            );
+            await this.orderFinalization.finalizeLockedOrder(tx, orderId, correlationId);
+            return 'recovered';
+          }
+
           this.logger.error({
-            msg: 'Expired digital item has an unexpected entitlement',
+            msg: 'Expired digital item has an inconsistent entitlement',
             context: FulfillmentService.name,
             orderId,
             orderItemId,
             entitlementId: entitlement.id,
             errorCode: 'INCONSISTENT_ENTITLEMENT',
           });
-          return 'inconsistent';
+          const failed = await tx.$executeRaw`
+            UPDATE order_items
+            SET
+              status = 'FAILED'::order_item_status,
+              failure_reason = 'INCONSISTENT_ENTITLEMENT',
+              processing_token = NULL,
+              processing_expires_at = NULL,
+              next_retry_at = NULL,
+              updated_at = NOW()
+            WHERE id = ${orderItemId}::uuid
+              AND status = 'PROCESSING'::order_item_status
+              AND processing_expires_at <= NOW()
+          `;
+          if (failed !== 1) return 'skipped';
+          await this.orderEvents.append(
+            {
+              orderId,
+              orderItemId,
+              eventType: OrderEventType.ITEM_FAILED,
+              previousStatus: OrderItemStatus.PROCESSING,
+              newStatus: OrderItemStatus.FAILED,
+              metadata: {
+                productType: locked.item.productType,
+                attempt: locked.item.attempts,
+                correlationId,
+                reason: 'INCONSISTENT_ENTITLEMENT',
+              },
+            },
+            tx,
+          );
+          await this.orderFinalization.finalizeLockedOrder(tx, orderId, correlationId);
+          return 'recovered';
         }
       }
 
@@ -490,6 +608,52 @@ export class FulfillmentService {
             errorCode: 'INCONSISTENT_ACTIVATION',
           });
           return 'inconsistent';
+        }
+      }
+
+      if (locked.item.productType === ProductType.PHYSICAL) {
+        if (this.inventories) {
+          await this.inventories.lockByProductId(tx, locked.item.productId);
+        }
+        const reservation = this.inventories
+          ? await this.inventories.lockReservation(tx, orderItemId)
+          : await tx.inventoryReservation.findUnique({
+              where: { orderItemId },
+              select: { id: true, status: true },
+            });
+        const shipments = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+          SELECT id, status
+          FROM shipments
+          WHERE order_item_id = ${orderItemId}::uuid
+          FOR UPDATE
+        `;
+        const shipment = shipments[0];
+        if (reservation?.status === 'CONFIRMED' || shipment) {
+          this.logger.error({
+            msg: 'Expired physical item has unexpected fulfillment effects',
+            context: FulfillmentService.name,
+            orderId,
+            orderItemId,
+            reservationId: reservation?.id,
+            shipmentId: shipment?.id,
+            errorCode: 'INCONSISTENT_PHYSICAL_FULFILLMENT',
+          });
+          return 'inconsistent';
+        }
+        if (reservation?.status === 'RESERVED') {
+          this.logger.warn({
+            msg: 'Releasing historical reserved inventory after an expired physical lease',
+            context: FulfillmentService.name,
+            orderId,
+            orderItemId,
+            reservationId: reservation.id,
+            errorCode: 'HISTORICAL_RESERVED',
+          });
+          if (!this.inventories) {
+            return 'inconsistent';
+          }
+          await this.inventories.lockByProductId(tx, locked.item.productId);
+          await this.inventories.releaseReservation(tx, { orderId, orderItemId, correlationId });
         }
       }
 
@@ -516,16 +680,18 @@ export class FulfillmentService {
           tx,
         );
       } else {
-        await tx.orderItem.update({
-          where: { id: orderItemId },
-          data: {
-            status: OrderItemStatus.RETRY_PENDING,
-            failureReason: 'processing lease expired; retry scheduled',
-            processingToken: null,
-            processingExpiresAt: null,
-            nextRetryAt: new Date(),
-          },
-        });
+        await tx.$executeRaw`
+          UPDATE order_items
+          SET
+            status = 'RETRY_PENDING'::order_item_status,
+            failure_reason = 'processing lease expired; retry scheduled',
+            processing_token = NULL,
+            processing_expires_at = NULL,
+            next_retry_at = NOW(),
+            updated_at = NOW()
+          WHERE id = ${orderItemId}::uuid
+            AND status = 'PROCESSING'::order_item_status
+        `;
         await this.orderEvents.append(
           {
             orderId,
@@ -552,7 +718,7 @@ export class FulfillmentService {
     return this.prisma.$transaction(async (tx) => {
       const locked = await this.lockOrderPaymentAndItem(tx, orderId, orderItemId);
       if (!locked) return 'skipped';
-      if (!isRecoverableProductType(locked.item.productType)) {
+      if (!this.isRecoverableProductType(locked.item.productType)) {
         return 'skipped';
       }
       if (locked.item.status !== OrderItemStatus.RETRY_PENDING) return 'skipped';
@@ -565,6 +731,13 @@ export class FulfillmentService {
       `;
       if (!due[0]?.due) return 'skipped';
       if (locked.item.attempts >= locked.item.maxAttempts) {
+        if (locked.item.productType === ProductType.PHYSICAL && this.inventories) {
+          await this.inventories.lockByProductId(tx, locked.item.productId);
+          const reservation = await this.inventories.lockReservation(tx, orderItemId);
+          if (reservation?.status === 'RESERVED') {
+            await this.inventories.releaseReservation(tx, { orderId, orderItemId, correlationId });
+          }
+        }
         await tx.orderItem.update({
           where: { id: orderItemId },
           data: {
@@ -621,6 +794,109 @@ export class FulfillmentService {
     });
   }
 
+  async recoverStalePendingFulfillmentItem(
+    orderId: string,
+    orderItemId: string,
+    correlationId: string,
+  ): Promise<'recovered' | 'skipped' | 'failed'> {
+    const graceMs = this.pendingRecoveryGraceMs();
+    const maxOutboxEvents = this.pendingRecoveryMaxOutboxEvents();
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockOrderPaymentAndItem(tx, orderId, orderItemId);
+      if (!locked) return 'skipped';
+      if (!this.isRecoverableProductType(locked.item.productType)) return 'skipped';
+      if (locked.item.status !== OrderItemStatus.PENDING) return 'skipped';
+      if (locked.payment.status !== PaymentStatus.SUCCEEDED) return 'skipped';
+      if (!ELIGIBLE_ORDER_STATUSES.has(locked.order.status)) return 'skipped';
+
+      const due = await tx.$queryRaw<Array<{ due: boolean }>>`
+        SELECT (updated_at <= NOW() - (${graceMs} * INTERVAL '1 millisecond')) AS due
+        FROM order_items
+        WHERE id = ${orderItemId}::uuid
+      `;
+      if (!due[0]?.due) return 'skipped';
+
+      const eventType = fulfillmentEventTypeFor(locked.item.productType);
+      const unpublished = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM outbox_events
+        WHERE aggregate_id = ${orderItemId}::uuid
+          AND event_type = ${eventType}
+          AND status IN ('PENDING'::outbox_status, 'PROCESSING'::outbox_status)
+        LIMIT 1
+      `;
+      if (unpublished[0]) return 'skipped';
+
+      const counted = await tx.$queryRaw<Array<{ count: number }>>`
+        SELECT COUNT(*)::int AS count
+        FROM outbox_events
+        WHERE aggregate_id = ${orderItemId}::uuid
+          AND event_type = ${eventType}
+          AND created_at >= COALESCE(
+            (
+              SELECT MAX(created_at)
+              FROM order_events
+              WHERE order_item_id = ${orderItemId}::uuid
+                AND event_type = 'RETRY_SCHEDULED'::order_event_type
+                AND metadata->>'trigger' = 'MANUAL'
+            ),
+            '-infinity'::timestamptz
+          )
+      `;
+      if ((counted[0]?.count ?? 0) >= maxOutboxEvents) {
+        const failed = await tx.$executeRaw`
+          UPDATE order_items
+          SET
+            status = 'FAILED'::order_item_status,
+            failure_reason = 'pending fulfillment recovery exhausted',
+            next_retry_at = NULL,
+            processing_token = NULL,
+            processing_expires_at = NULL,
+            updated_at = NOW()
+          WHERE id = ${orderItemId}::uuid
+            AND status = 'PENDING'::order_item_status
+        `;
+        if (failed !== 1) return 'skipped';
+        await this.orderEvents.append(
+          {
+            orderId,
+            orderItemId,
+            eventType: OrderEventType.ITEM_FAILED,
+            previousStatus: OrderItemStatus.PENDING,
+            newStatus: OrderItemStatus.FAILED,
+            metadata: {
+              productType: locked.item.productType,
+              attempt: locked.item.attempts,
+              correlationId,
+              reason: 'pending fulfillment recovery exhausted',
+            },
+          },
+          tx,
+        );
+        await this.orderFinalization.finalizeLockedOrder(tx, orderId, correlationId);
+        return 'failed';
+      }
+
+      await this.outbox.insert(
+        {
+          eventId: randomUUID(),
+          eventType,
+          aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
+          aggregateId: orderItemId,
+          payload: { orderId, orderItemId, expectedAttempts: locked.item.attempts },
+        },
+        tx,
+      );
+      await tx.$executeRaw`
+        UPDATE order_items
+        SET updated_at = NOW()
+        WHERE id = ${orderItemId}::uuid
+          AND status = 'PENDING'::order_item_status
+      `;
+      return 'recovered';
+    });
+  }
+
   async listRecoverableDigitalItems(limit: number) {
     return this.listRecoverableFulfillmentItems(limit);
   }
@@ -669,6 +945,29 @@ export class FulfillmentService {
       item: this.fromLockedItem(item),
       leaseValid: Boolean(item.lease_valid),
     };
+  }
+
+  private recoverableProductTypes(): ProductType[] {
+    const types: ProductType[] = [ProductType.DIGITAL, ProductType.SUBSCRIPTION];
+    if (this.isPhysicalRecoveryEnabled()) types.push(ProductType.PHYSICAL);
+    return types;
+  }
+
+  private isPhysicalRecoveryEnabled(): boolean {
+    return this.config?.get<boolean>('fulfillment.physicalRecoveryEnabled') === true;
+  }
+
+  private pendingRecoveryGraceMs(): number {
+    return this.config?.get<number>('fulfillment.pendingRecoveryGraceMs') ?? 60_000;
+  }
+
+  private pendingRecoveryMaxOutboxEvents(): number {
+    return this.config?.get<number>('fulfillment.pendingRecoveryMaxOutboxEvents') ?? 4;
+  }
+
+  private isRecoverableProductType(productType: ProductType): boolean {
+    if (productType === ProductType.DIGITAL || productType === ProductType.SUBSCRIPTION) return true;
+    return productType === ProductType.PHYSICAL && this.isPhysicalRecoveryEnabled();
   }
 
   private classifyLocked(context: FulfillmentContext): ClaimItemResult | null {
@@ -769,9 +1068,6 @@ export function sanitizeFulfillmentReason(reason: string, maxLength = FULFILLMEN
 
 function fulfillmentEventTypeFor(productType: ProductType): string {
   if (productType === ProductType.SUBSCRIPTION) return OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED;
+  if (productType === ProductType.PHYSICAL) return OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED;
   return OUTBOX_EVENT_DIGITAL_FULFILLMENT_REQUESTED;
-}
-
-function isRecoverableProductType(productType: ProductType): boolean {
-  return productType === ProductType.DIGITAL || productType === ProductType.SUBSCRIPTION;
 }

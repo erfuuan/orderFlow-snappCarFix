@@ -14,8 +14,8 @@ fi
 if docker network inspect "$NETWORK" >/dev/null 2>&1; then
   echo "Network $NETWORK already exists"
 else
-  docker network create "$NETWORK" >/dev/null
-  echo "Created network $NETWORK"
+  # Compose creates the network with project labels. An unlabeled network blocks infra:up.
+  echo "Network $NETWORK is absent; Docker Compose will create it"
 fi
 
 for volume in "${VOLUMES[@]}"; do
@@ -43,29 +43,4 @@ else
     done < "$ROOT_DIR/.env.example" > "$ROOT_DIR/.env"
   )
   echo "Created .env with generated passwords"
-fi
-
-# The infra scripts read deploy/.env when it exists, while the backend reads .env.
-# Copy shared values from .env so both sides use the same credentials and ports.
-if [ -f "$ROOT_DIR/deploy/.env" ]; then
-  synced="$(mktemp "$ROOT_DIR/deploy/.env.XXXXXX")"
-  trap 'rm -f "$synced"' EXIT
-  awk '
-    NR == FNR {
-      if ($0 ~ /^[A-Za-z_][A-Za-z0-9_]*=/) shared[substr($0, 1, index($0, "=") - 1)] = $0
-      next
-    }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ {
-      key = substr($0, 1, index($0, "=") - 1)
-      if (key in shared) { print shared[key]; next }
-    }
-    { print }
-  ' "$ROOT_DIR/.env" "$ROOT_DIR/deploy/.env" > "$synced"
-  chmod 600 "$ROOT_DIR/deploy/.env"
-  if cmp -s "$synced" "$ROOT_DIR/deploy/.env"; then
-    echo "deploy/.env is in sync with .env"
-  else
-    mv "$synced" "$ROOT_DIR/deploy/.env"
-    echo "Synced deploy/.env with .env"
-  fi
 fi

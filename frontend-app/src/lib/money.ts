@@ -24,12 +24,6 @@ export function multiplyMoney(price: string, quantity: number): string {
   return (BigInt(price) * BigInt(quantity)).toString();
 }
 
-export function compareMoney(left: string, right: string): number {
-  const delta = BigInt(left) - BigInt(right);
-  if (delta === 0n) return 0;
-  return delta > 0n ? 1 : -1;
-}
-
 function numberLocale() {
   return intlLocale(getLocale());
 }

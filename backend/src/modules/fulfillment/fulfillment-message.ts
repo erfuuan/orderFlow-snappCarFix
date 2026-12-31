@@ -1,5 +1,6 @@
 import {
   OUTBOX_EVENT_DIGITAL_FULFILLMENT_REQUESTED,
+  OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED,
   OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED,
   OUTBOX_MESSAGE_VERSION,
 } from '../../infrastructure/outbox/outbox.constants.js';
@@ -8,7 +9,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 export type FulfillmentEventType =
   | typeof OUTBOX_EVENT_DIGITAL_FULFILLMENT_REQUESTED
-  | typeof OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED;
+  | typeof OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED
+  | typeof OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED;
 
 export type FulfillmentEnvelope = {
   messageId: string;
@@ -29,6 +31,10 @@ export type DigitalFulfillmentEnvelope = FulfillmentEnvelope & {
 
 export type SubscriptionFulfillmentEnvelope = FulfillmentEnvelope & {
   eventType: typeof OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED;
+};
+
+export type PhysicalFulfillmentEnvelope = FulfillmentEnvelope & {
+  eventType: typeof OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED;
 };
 
 export class PermanentFulfillmentMessageError extends Error {
@@ -71,6 +77,17 @@ export function validateSubscriptionFulfillmentEnvelope(
     throw new PermanentFulfillmentMessageError('Unsupported fulfillment event type', 'UNSUPPORTED_EVENT_TYPE');
   }
   return { ...envelope, eventType: OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED };
+}
+
+export function validatePhysicalFulfillmentEnvelope(
+  value: unknown,
+  properties: { messageId?: string; correlationId?: string },
+): PhysicalFulfillmentEnvelope {
+  const envelope = validateFulfillmentEnvelope(value, properties, OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED);
+  if (envelope.eventType !== OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED) {
+    throw new PermanentFulfillmentMessageError('Unsupported fulfillment event type', 'UNSUPPORTED_EVENT_TYPE');
+  }
+  return { ...envelope, eventType: OUTBOX_EVENT_PHYSICAL_FULFILLMENT_REQUESTED };
 }
 
 export function resolveExpectedAttempts(value: unknown): number {

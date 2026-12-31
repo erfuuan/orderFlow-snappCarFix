@@ -16,7 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-export function getApiBaseUrl(): string {
+function getApiBaseUrl(): string {
   return process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:3000/api/v1";
 }
 
@@ -57,7 +57,11 @@ export async function apiRequest<T>(
   if (!response.ok) {
     if (response.status === 401 && typeof window !== "undefined" && !isAuthFormPath(path)) {
       clearAccessToken();
-      if (!window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/signup")) {
+      if (
+        !window.location.pathname.startsWith("/login") &&
+        !window.location.pathname.startsWith("/signup") &&
+        !window.location.pathname.startsWith("/forgot-password")
+      ) {
         window.location.assign("/login");
       }
     }
@@ -112,10 +116,14 @@ const KNOWN_ERRORS: Record<string, string> = {
   "Authentication required": "errors.authenticationRequired",
   "Too many login requests": "errors.tooManyRequests",
   "Too many signup requests": "errors.tooManyRequests",
+  "Too many forgot-password requests": "errors.tooManyRequests",
+  "Too many reset-password requests": "errors.tooManyRequests",
+  "Invalid or expired OTP": "errors.invalidOtp",
+  "Password reset is temporarily unavailable": "errors.passwordResetUnavailable",
 };
 
 function isAuthFormPath(path: string): boolean {
-  return path === "/auth/login" || path === "/auth/signup";
+  return path === "/auth/login" || path === "/auth/signup" || path === "/auth/forgot-password" || path === "/auth/reset-password";
 }
 
 export function getErrorMessage(error: unknown): string {

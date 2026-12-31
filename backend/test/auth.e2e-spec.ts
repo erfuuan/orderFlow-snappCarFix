@@ -15,6 +15,8 @@ describe('Customer authentication (e2e)', () => {
   let prisma: import('../src/database/prisma.service.js').PrismaService;
   let redis: import('../src/infrastructure/redis/redis.service.js').RedisService;
   let jwt: JwtService;
+  let passwordResetOtpKey: typeof import('../src/modules/auth/auth.service.js').passwordResetOtpKey;
+  let readSimulatedPasswordResetOtp: typeof import('../src/modules/auth/auth.service.js').readSimulatedPasswordResetOtp;
 
   beforeAll(async () => {
     const { AppModule } = await loadAppModule('--backend');
@@ -28,6 +30,7 @@ describe('Customer authentication (e2e)', () => {
     prisma = app.get(PrismaService);
     redis = app.get(RedisService);
     jwt = app.get(JwtService);
+    ({ passwordResetOtpKey, readSimulatedPasswordResetOtp } = await import('../src/modules/auth/auth.service.js'));
   });
 
   afterAll(async () => {
@@ -208,5 +211,74 @@ describe('Customer authentication (e2e)', () => {
   it('hashes passwords with Argon2id independently of the API', async () => {
     const digest = await hash('StrongPassword123', { type: argon2id });
     expect(digest.startsWith('$argon2id$')).toBe(true);
+  });
+
+  it('returns the same forgot-password response for unknown phones', async () => {
+    const payload = signupPayload();
+    await http().post('/api/v1/auth/signup').send(payload).expect(201);
+
+    const known = await http().post('/api/v1/auth/forgot-password').send({ phone: payload.phone }).expect(200);
+    const unknown = await http().post('/api/v1/auth/forgot-password').send({ phone: uniquePhone() }).expect(200);
+    expect(known.body).toEqual({ message: 'If this phone is registered, a reset code was sent' });
+    expect(unknown.body).toEqual(known.body);
+    expect(JSON.stringify(known.body)).not.toContain('otp');
+  });
+
+  it('resets a password, rejects the previous token, and allows login with the new password', async () => {
+    const payload = signupPayload();
+    const signedUp = await http().post('/api/v1/auth/signup').send(payload).expect(201);
+    await http().post('/api/v1/auth/forgot-password').send({ phone: payload.phone }).expect(200);
+    const otp = readSimulatedPasswordResetOtp(payload.phone);
+    expect(otp).toMatch(/^\d{6}$/);
+
+    await http()
+      .post('/api/v1/auth/reset-password')
+      .send({ phone: payload.phone, otp, password: 'NewPassword123' })
+      .expect(200);
+
+    await http().get('/api/v1/auth/me').set('Authorization', `Bearer ${signedUp.body.accessToken}`).expect(401);
+    await http().post('/api/v1/auth/login').send({ phone: payload.phone, password: payload.password }).expect(401);
+
+    const loggedIn = await http()
+      .post('/api/v1/auth/login')
+      .send({ phone: payload.phone, password: 'NewPassword123' })
+      .expect(200);
+    await http().get('/api/v1/auth/me').set('Authorization', `Bearer ${loggedIn.body.accessToken}`).expect(200);
+
+    const stored = await prisma.customer.findUniqueOrThrow({ where: { id: signedUp.body.customer.id } });
+    expect(stored.passwordHash?.startsWith('$argon2id$')).toBe(true);
+    expect(stored.passwordHash).not.toContain('NewPassword123');
+  });
+
+  it('rejects invalid, expired, and reused password reset OTPs', async () => {
+    const payload = signupPayload();
+    await http().post('/api/v1/auth/signup').send(payload).expect(201);
+    await http().post('/api/v1/auth/forgot-password').send({ phone: payload.phone }).expect(200);
+    const otp = readSimulatedPasswordResetOtp(payload.phone)!;
+
+    const invalid = await http()
+      .post('/api/v1/auth/reset-password')
+      .send({ phone: payload.phone, otp: otp === '000000' ? '000001' : '000000', password: 'NewPassword123' })
+      .expect(401);
+    expect(invalid.body.message).toBe('Invalid or expired OTP');
+
+    await redis.client.del(passwordResetOtpKey(payload.phone));
+    const expired = await http()
+      .post('/api/v1/auth/reset-password')
+      .send({ phone: payload.phone, otp, password: 'NewPassword123' })
+      .expect(401);
+    expect(expired.body.message).toBe(invalid.body.message);
+
+    await http().post('/api/v1/auth/forgot-password').send({ phone: payload.phone }).expect(200);
+    const freshOtp = readSimulatedPasswordResetOtp(payload.phone)!;
+    await http()
+      .post('/api/v1/auth/reset-password')
+      .send({ phone: payload.phone, otp: freshOtp, password: 'NewPassword123' })
+      .expect(200);
+    const reused = await http()
+      .post('/api/v1/auth/reset-password')
+      .send({ phone: payload.phone, otp: freshOtp, password: 'AnotherPassword123' })
+      .expect(401);
+    expect(reused.body.message).toBe(invalid.body.message);
   });
 });

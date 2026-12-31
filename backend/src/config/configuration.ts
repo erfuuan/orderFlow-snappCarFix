@@ -14,11 +14,15 @@ export default () => {
       user: env.POSTGRES_USER,
       password: env.POSTGRES_PASSWORD,
       database: env.POSTGRES_DB,
+      poolMax: env.POSTGRES_POOL_MAX,
+      poolIdleTimeoutMs: env.POSTGRES_POOL_IDLE_TIMEOUT_MS,
+      poolConnectionTimeoutMs: env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS,
     },
     redis: {
       host: env.REDIS_HOST,
       port: env.REDIS_PORT,
       password: env.REDIS_PASSWORD,
+      db: env.REDIS_DB,
     },
     rabbitmq: {
       host: env.RABBITMQ_HOST,
@@ -60,6 +64,13 @@ export default () => {
       recoveryConcurrency: env.FULFILLMENT_RECOVERY_CONCURRENCY,
       lockTtlMs: env.FULFILLMENT_LOCK_TTL_MS,
       shutdownTimeoutMs: env.FULFILLMENT_SHUTDOWN_TIMEOUT_MS,
+      physicalRecoveryEnabled: env.PHYSICAL_RECOVERY_ENABLED,
+      pendingRecoveryGraceMs: env.FULFILLMENT_PENDING_RECOVERY_GRACE_MS,
+      pendingRecoveryMaxOutboxEvents: env.FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS,
+    },
+    manualRetry: {
+      additionalAttempts: env.MANUAL_RETRY_ADDITIONAL_ATTEMPTS,
+      maxTotalAttempts: env.MANUAL_RETRY_MAX_TOTAL_ATTEMPTS,
     },
     outbox: {
       cronExpression: env.OUTBOX_CRON_EXPRESSION,
@@ -93,6 +104,23 @@ export default () => {
       appKey: env.OBSERVE_APP_KEY,
       appSecret: env.OBSERVE_APP_SECRET,
       serviceId: env.OBSERVE_SERVICE_ID,
+    },
+    metrics: {
+      enabled: env.METRICS_ENABLED,
+      host: env.METRICS_HOST,
+      port: env.METRICS_PORT ?? 0,
+      snapshotIntervalMs: env.METRICS_SNAPSHOT_INTERVAL_MS,
+    },
+    tracing: {
+      enabled: env.TRACING_ENABLED,
+      tracesEndpoint: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+      sampler: env.OTEL_TRACES_SAMPLER,
+      samplerArg: env.OTEL_TRACES_SAMPLER_ARG,
+      exporterTimeoutMs: env.OTEL_EXPORTER_OTLP_TIMEOUT,
+      maxQueueSize: env.OTEL_BSP_MAX_QUEUE_SIZE,
+      maxExportBatchSize: env.OTEL_BSP_MAX_EXPORT_BATCH_SIZE,
+      scheduleDelayMs: env.OTEL_BSP_SCHEDULE_DELAY,
+      exportTimeoutMs: env.OTEL_BSP_EXPORT_TIMEOUT,
     },
   };
 };

@@ -7,6 +7,8 @@ import {
   Prisma,
 } from '../../database/generated/client.js';
 import { OrderEventsService } from '../order-events/order-events.service.js';
+import { SPAN_ORDER_FINALIZE } from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 
 const TERMINAL_ITEM_STATUSES = new Set<OrderItemStatus>([
   OrderItemStatus.COMPLETED,
@@ -56,6 +58,24 @@ export class OrderFinalizationService {
    * The caller must already hold the parent order lock in the same transaction.
    */
   async finalizeLockedOrder(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    correlationId: string,
+  ): Promise<OrderFinalizationResult> {
+    return withSpan(SPAN_ORDER_FINALIZE, async (span) => {
+      const result = await this.finalizeLockedOrderInner(tx, orderId, correlationId);
+      span.setAttributes({
+        'order.id': orderId,
+        'order.previous_status': result.previousStatus,
+        'order.status': result.status,
+        'order.finalization.changed': result.changed,
+        'order.finalization.outcome': result.changed ? result.status : 'noop',
+      });
+      return result;
+    });
+  }
+
+  private async finalizeLockedOrderInner(
     tx: Prisma.TransactionClient,
     orderId: string,
     correlationId: string,

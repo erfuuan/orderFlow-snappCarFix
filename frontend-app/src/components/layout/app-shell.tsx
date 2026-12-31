@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/providers/i18n-provider";
 import { useAuth } from "@/providers/auth-provider";
 
-const AUTH_ROUTES = new Set(["/login", "/signup"]);
+const AUTH_ROUTES = new Set(["/login", "/signup", "/forgot-password"]);
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();

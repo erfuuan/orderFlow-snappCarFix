@@ -12,7 +12,18 @@ backend/src/
 
 ## Process modes
 
-`src/common/app-mode.ts` parses the flags. A process-mode flag is required; omitted flags do not start the API or any consumer. `--all` starts the HTTP API and the implemented workers: payment, digital, subscription, outbox and recovery. Physical consumption stays disabled even in `--all`. When the backend role is enabled the app starts with `NestFactory.create()`. Otherwise it starts with `NestFactory.createApplicationContext()` and opens no HTTP port.
+CLI flags decide which parts of the application a process runs. `src/common/app-mode.ts` parses the flags. A process-mode flag is required; omitted flags do not start the API or any consumer.
+
+- `--all` starts the HTTP API and every worker: payment, digital, subscription, physical, outbox and recovery.
+- `--worker` starts every worker in one process without the HTTP API.
+- Standalone `--worker-*` flags remain available and can be combined.
+- `--backend` starts the HTTP API only.
+
+Each consumer queue and recovery cron is registered once in a process. When the backend role is enabled the app starts with `NestFactory.create()`. Otherwise it starts with `NestFactory.createApplicationContext()` and opens no HTTP port.
+
+`ScheduleModule` is registered only when at least one worker is enabled. Consumers and scheduled jobs must be gated on their own role inside their feature module:
+
+`src/common/app-mode.ts` parses the flags. A process-mode flag is required; omitted flags do not start the API or any consumer. `--all` starts the HTTP API and every worker: payment, digital, subscription, physical, outbox and recovery. `--worker` starts every worker in one process without the HTTP API. Standalone `--worker-*` flags remain available and can be combined. Each consumer queue and recovery cron is registered once in a process. When the backend role is enabled the app starts with `NestFactory.create()`. Otherwise it starts with `NestFactory.createApplicationContext()` and opens no HTTP port.
 
 `ScheduleModule` is registered only when at least one worker is enabled. Consumers and scheduled jobs must be gated on their own role inside their feature module:
 
@@ -33,8 +44,8 @@ Business modules live in `src/modules/<plural-name>/` and are registered in `App
 ```ts
 @Module({
   controllers: isBackendEnabled() ? [OrdersController] : [],
-  providers: [OrdersService],
-  exports: [OrdersService],
+  providers: [OrdersService, OrderFinalizationService, OrderRetryService, OrderCancelService],
+  exports: [OrdersService, OrderFinalizationService, OrderRetryService, OrderCancelService],
 })
 export class OrdersModule {}
 ```
@@ -51,13 +62,15 @@ The OpenAPI document is served as Swagger UI at `/api/v1/docs-swagger` and as a 
 
 `AuthModule` is registered only when the HTTP backend is enabled. Worker processes do not load HTTP authentication. A global JWT guard requires a Bearer access token unless the handler is marked `@Public()`. Public HTTP endpoints are signup, login, health checks and `GET /api/v1`. Swagger and Scalar stay reachable for local development.
 
-Signup requires first name, last name, phone and password. It hashes the password with Argon2id, creates the customer through `CustomersService`, and returns an access token. Login uses phone and password, verifies the hash, and rejects customers that have no password. The JWT uses HS256, expires according to `JWT_EXPIRES_IN`, and carries only the customer ID in `sub`. The guard verifies signature, algorithm and expiration, then confirms that the customer still exists.
+Signup requires first name, last name, phone and password. It hashes the password with Argon2id, creates the customer through `CustomersService`, and returns an access token. Login uses phone and password, verifies the hash, and rejects customers that have no password. The JWT uses HS256, expires according to `JWT_EXPIRES_IN` (maximum `7d`), and carries the customer ID in `sub` plus the Redis token version in `tv`. The guard verifies signature, algorithm and expiration, confirms that the customer still exists, then compares `tv` with `auth:tokenver:{customerId}`. A missing Redis key is version `0`. Redis errors return HTTP 503. Password reset increments the version and expires the key after 8 days. Redis data loss can restore version `0` and is not treated as durable revocation.
+
+Forgot-password stores a hashed OTP in Redis and logs a simulated code. Reviewers retrieve it from application logs (`Simulated SMS OTP`). Simulation is enabled in local development, compiled runs and Docker. The OTP is consumed atomically before the password hash is written. A later password-update failure requires a new OTP. Auth rate limits fail closed with HTTP 503 when Redis is unavailable. Order-creation rate limiting still fails open because PostgreSQL protects idempotency.
 
 This is authentication for a shared demonstration dashboard. Authenticated customers can read and operate the same synthetic data. There are no roles, permissions or tenant isolation. Do not treat this access model as suitable for production customer data.
 
 ## Outbox
 
-`src/infrastructure/outbox` is shared infrastructure and must not depend on business modules. `OutboxService` is available in every mode. `OutboxPublisherService` is registered only for `--worker-outbox` and `--all`. Events are stored in the `outbox_events` table and move through the `PENDING`, `PROCESSING`, `PUBLISHED` and `FAILED` statuses. `OutboxService.insert()` accepts the active Prisma transaction client so order creation can write the payment-requested event in the same SQL transaction.
+`src/infrastructure/outbox` is shared infrastructure and must not depend on business modules. `OutboxService` is available in every mode. `OutboxPublisherService` is registered only for `--worker-outbox`, `--worker` and `--all`. Events are stored in the `outbox_events` table and move through the `PENDING`, `PROCESSING`, `PUBLISHED` and `FAILED` statuses. `OutboxService.insert()` accepts the active Prisma transaction client so order creation can write the payment-requested event in the same SQL transaction.
 
 Order creation writes the order, items, payment, `ORDER_CREATED` event and `PAYMENT_REQUESTED` outbox row in one PostgreSQL transaction. Publishing to RabbitMQ happens later. That split avoids the dual-write problem: the API never has to commit business data and then hope a broker publish succeeds.
 
@@ -228,6 +241,7 @@ The successful payment transition is the atomic gate for initial fulfillment eve
 stateDiagram-v2
   [*] --> PENDING
   PENDING --> PROCESSING: atomic charge claim
+  PENDING --> CANCELLED: unpaid order cancellation
   PROCESSING --> SUCCEEDED: provider success
   PROCESSING --> FAILED: definitive provider failure
   PROCESSING --> TIMEOUT: ambiguous provider timeout
@@ -235,7 +249,7 @@ stateDiagram-v2
   PROCESSING --> PROCESSING: expired lease reclaimed for reconciliation
 ```
 
-`SUCCEEDED` and `FAILED` are terminal. Timeout keeps the order in `PAYMENT_PROCESSING`. Success moves the order to `PAID` and does not mark it `COMPLETED`. Definitive failure moves the order to `FAILED` and cancels unprocessed `PENDING` items.
+`SUCCEEDED`, `FAILED` and `CANCELLED` are terminal. Timeout keeps the order in `PAYMENT_PROCESSING`. Success moves the order to `PAID` and does not mark it `COMPLETED`. Definitive failure moves the order to `FAILED` and cancels unprocessed `PENDING` items. Cancellation is allowed only while the payment is still `PENDING` with zero attempts. A cancelled payment is never marked `FAILED`.
 
 ### Timeout and reconciliation
 
@@ -334,7 +348,7 @@ WHERE id = $1
 RETURNING *;
 ```
 
-The claim transaction locks the order, then the payment, then moves a `PENDING` order to `PAYMENT_PROCESSING` and appends `PAYMENT_STARTED`. The provider is called only after that transaction commits.
+The claim transaction locks the order, then the payment, then moves a `PENDING` order to `PAYMENT_PROCESSING` and appends `PAYMENT_STARTED`. The provider is called only after that transaction commits. Recovery claims use the same parent-order-first lock order. A cancelled order or cancelled payment is treated as a terminal no-op: the worker records the message and acknowledges it without charging.
 
 ```sql
 UPDATE payments
@@ -354,35 +368,50 @@ WHERE id = $1
 
 If that update affects zero rows, the worker does not overwrite another owner's state and does not create fulfillment events.
 
+Recovery first lists due `PROCESSING` and `TIMEOUT` payments, then claims each candidate in its own transaction. Each claim locks the parent order, then the payment, matching charge claiming and cancellation. Cancelled orders and cancelled payments are skipped.
+
 ```sql
-WITH candidates AS (
-  SELECT id
-  FROM payments
-  WHERE (
-      status = 'PROCESSING'
-      AND processing_expires_at <= NOW()
+SELECT payment.id, payment.order_id
+FROM payments AS payment
+INNER JOIN orders AS parent ON parent.id = payment.order_id
+WHERE parent.status <> 'CANCELLED'
+  AND payment.status <> 'CANCELLED'
+  AND (
+    (payment.status = 'PROCESSING' AND payment.processing_expires_at <= NOW())
+    OR (
+      payment.status = 'TIMEOUT'
+      AND payment.next_retry_at IS NOT NULL
+      AND payment.next_retry_at <= NOW()
+      AND payment.reconciliation_attempts < $1
     )
+  )
+ORDER BY COALESCE(payment.processing_expires_at, payment.next_retry_at) ASC, payment.id ASC
+LIMIT $2;
+```
+
+```sql
+SELECT id, status FROM orders WHERE id = $orderId FOR UPDATE;
+SELECT id, status FROM payments WHERE id = $paymentId FOR UPDATE;
+
+UPDATE payments
+SET
+  status = 'PROCESSING',
+  processing_token = gen_random_uuid(),
+  processing_expires_at = NOW() + ($leaseMs * INTERVAL '1 millisecond'),
+  next_retry_at = NULL,
+  reconciliation_attempts = reconciliation_attempts + 1,
+  updated_at = NOW()
+WHERE id = $paymentId
+  AND (
+    (status = 'PROCESSING' AND processing_expires_at <= NOW())
     OR (
       status = 'TIMEOUT'
       AND next_retry_at IS NOT NULL
       AND next_retry_at <= NOW()
-      AND reconciliation_attempts < $1
+      AND reconciliation_attempts < $maxAttempts
     )
-  ORDER BY COALESCE(processing_expires_at, next_retry_at) ASC, id ASC
-  LIMIT $2
-  FOR UPDATE SKIP LOCKED
-)
-UPDATE payments AS payment
-SET
-  status = 'PROCESSING',
-  processing_token = gen_random_uuid(),
-  processing_expires_at = NOW() + ($3 * INTERVAL '1 millisecond'),
-  next_retry_at = NULL,
-  reconciliation_attempts = payment.reconciliation_attempts + 1,
-  updated_at = NOW()
-FROM candidates
-WHERE payment.id = candidates.id
-RETURNING payment.*;
+  )
+RETURNING *;
 ```
 
 Recovery does not reset valid leases and does not move expired `PROCESSING` payments back to `PENDING`.
@@ -422,7 +451,7 @@ PostgreSQL is the source of truth. Inject `PrismaService` directly. The schema l
 The runtime image includes the Prisma CLI, so migrations can be applied with:
 
 ```bash
-docker compose run --rm --entrypoint node_modules/.bin/prisma backend migrate deploy
+docker compose --env-file .env -f deploy/apps/docker-compose.yml run --rm --entrypoint node_modules/.bin/prisma backend migrate deploy
 ```
 
 ## Redis
@@ -440,11 +469,35 @@ docker compose run --rm --entrypoint node_modules/.bin/prisma backend migrate de
 
 Logs are written by Pino. When `NODE_ENV=development` they are formatted as colored single lines by `pino-pretty`; otherwise they stay structured JSON. Request logs omit headers and query strings. NestJS Observe telemetry is enabled only when `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` are set.
 
+## Prometheus automatic target discovery
+
+Prometheus target discovery is configured through the `MONITORING_MODE` environment variable. Two modes are supported:
+
+### `MONITORING_MODE=local` (development)
+
+Selected when running a single process on the host machine. Prometheus scrapes `host.docker.internal` for application metrics. The local config (`deploy/monitoring/prometheus/prometheus.local-physical.yml`) includes:
+
+- `orderflow-local`: scrapes `host.docker.internal:9100` for the `--all` (or `--backend`) process, which includes all workers (payment, digital, subscription, physical, outbox, recovery).
+- Optional `orderflow-physical`: when a standalone `--worker-physical` process is also running on port `9104`, add `prometheus.local-physical.yml` on top of the base config. Do not scrape both the local and Docker files simultaneously.
+
+### `MONITORING_MODE=docker` (default, split deployments)
+
+Selected when running in Docker Compose with separate services. Prometheus uses `deploy/monitoring/prometheus/prometheus.docker.yml`, which discovers workers via Docker Compose service names (`worker-payment:9100`, `worker-digital:9100`, `worker-subscription:9100`, `worker-physical:9100`, `worker-outbox:9100`, `worker-recovery:9100`). The backend service is scraped at `backend:9100`.
+
+**Key points:**
+
+- Automatic discovery without restarting Prometheus: switching `MONITORING_MODE` between `local` and `docker` only requires a Prometheus restart to reload the configuration file. The Prometheus Docker service reads the config on startup; to switch modes at runtime, send SIGHUP or restart the Prometheus container.
+- Do not scrape the local and Docker files at the same time — they target different deployment topologies and may produce duplicate or conflicting series.
+- In Docker deployments, worker ports are not published to the host; Prometheus scrapes on the internal `orderflow-network`.
+- Local development uses `host.docker.internal:9100` so the host's Prometheus can reach processes running outside Docker.
+
+Monitoring mode is set via `MONITORING_MODE=${MONITORING_MODE:-docker}` in `deploy/monitoring/docker-compose.yml`. The `PROMETHEUS_PORT` (`9090`) and `GRAFANA_PORT` (`3002`) are also configurable through environment variables.
+
 ## Digital fulfillment
 
 Digital fulfillment is at-least-once messaging plus idempotent PostgreSQL business effects. RabbitMQ does not provide exactly-once delivery. A crash after commit and before ACK is safe because redelivery finds the entitlement, completed item and `processed_messages` row.
 
-`FulfillmentModule` owns shared claiming, ownership, retry scheduling, recovery and message validation. `DigitalModule` owns entitlement creation and the digital consumer. `SubscriptionsModule` owns subscription activation and the subscription consumer. The physical worker is still unimplemented. `OrdersModule` owns aggregate order finalization. Dependency direction is Digital/Subscriptions → Fulfillment → Orders. Fulfillment does not import Digital or Subscriptions.
+`FulfillmentModule` owns shared claiming, ownership, retry scheduling, recovery and message validation. `DigitalModule` owns entitlement creation and the digital consumer. `SubscriptionsModule` owns subscription activation and the subscription consumer. `PhysicalModule` owns inventory reservation, shipment creation and the physical consumer. `OrdersModule` owns aggregate order finalization. Dependency direction is Digital/Subscriptions/Physical → Fulfillment → Orders. Fulfillment does not import Digital, Subscriptions or Physical.
 
 ```mermaid
 flowchart LR
@@ -475,7 +528,9 @@ sequenceDiagram
   Worker->>PG: Load order, payment and item
   Worker->>PG: Atomic claim PENDING to PROCESSING
   Worker->>PG: COMMIT claim
-  Worker->>PG: BEGIN entitlement, complete item, events, finalize, processed_messages
+  Worker->>PG: BEGIN lock Order, Payment, Order Item
+  Worker->>PG: Validate processing token and lease
+  Worker->>PG: Insert entitlement, complete item, events, finalize, processed_messages
   Worker->>PG: COMMIT
   Worker->>MQ: ACK
 ```
@@ -497,6 +552,12 @@ stateDiagram-v2
 ```
 
 `COMPLETED`, `FAILED` and `CANCELLED` are terminal for automatic processing. Duplicate messages do not restart failed or cancelled items.
+
+A consumer that finds an item already `PROCESSING` acknowledges the RabbitMQ delivery. That is safe when the recovery worker is running: PostgreSQL still owns the processing token and lease, and recovery reclaims expired leases or due retries. Split deployments must start `--worker-recovery`. Infinite nack/requeue is not used for this case.
+
+Paid `PENDING` items older than `FULFILLMENT_PENDING_RECOVERY_GRACE_MS` can be recovered by inserting a replacement outbox event with the current `expectedAttempts`. Recovery skips items that still have an unpublished `PENDING` or `PROCESSING` fulfillment outbox row. After `FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS` fulfillment-requested rows, recovery marks the item `FAILED` with reason `pending fulfillment recovery exhausted` and does not reset attempts.
+
+If recovery finds an expired digital `PROCESSING` item whose entitlement already matches the customer, product and item, it completes the item. If the entitlement identity does not match, the item is failed with `INCONSISTENT_ENTITLEMENT` for investigation. Duplicate access is not granted.
 
 ### Atomic claiming, completion and locking
 
@@ -572,7 +633,7 @@ Paid-order rules: all `PENDING` and fulfillment not started stays `PAID`; any no
 
 ### Business retry and recovery
 
-Business retries are stored in PostgreSQL. Attempts increment only on claim. Retry delay is exponential with jitter and capped by `FULFILLMENT_RETRY_MAX_DELAY_MS`. Recovery lists DIGITAL and SUBSCRIPTION items. PHYSICAL items are ignored.
+Business retries are stored in PostgreSQL. Attempts increment only on claim. Retry delay is exponential with jitter and capped by `FULFILLMENT_RETRY_MAX_DELAY_MS`. Recovery lists DIGITAL and SUBSCRIPTION items. PHYSICAL items are recovered only when `PHYSICAL_RECOVERY_ENABLED=true`.
 
 ```sql
 SELECT order_id, id, product_type
@@ -636,7 +697,7 @@ Custom metrics infrastructure is not enabled. Structured logs and in-process cou
 
 Subscription fulfillment reuses the shared claim, lease, retry, recovery and finalization path. `SubscriptionsService` owns activation rules. One subscription exists per customer and product. One immutable activation exists per purchased subscription order item. Duration always comes from `order_items.subscription_duration_days`, never from the current product configuration.
 
-The subscription consumer runs only in `--worker-subscription` and `--all`. Recovery remains in `--worker-recovery` and `--all`. Physical fulfillment is still disabled.
+The subscription consumer runs only in `--worker-subscription` and `--all`. Recovery remains in `--worker-recovery` and `--all`. The physical consumer runs in `--worker-physical` and `--all`.
 
 ### Business rules
 
@@ -768,7 +829,7 @@ sequenceDiagram
   participant PG as PostgreSQL
   Digital->>PG: complete DIGITAL item
   Sub->>PG: complete SUBSCRIPTION item
-  Note over PG: PHYSICAL remains PENDING
+  Note over PG: PHYSICAL remains PENDING until the physical worker runs
   Note over PG: order stays PROCESSING
 ```
 
@@ -790,3 +851,175 @@ RETURNING *;
 ```
 
 Legacy initial messages without `expectedAttempts` are treated as generation 0. They cannot authorize a later retry generation.
+
+## Physical fulfillment
+
+Physical fulfillment reuses the shared claim, lease, retry, recovery and finalization path. `InventoriesService` owns atomic stock changes. `ShipmentsService` owns simulated shipment creation. `PhysicalService` runs the fulfillment transaction. Payment happens before fulfillment, so insufficient stock can fail an item after a successful payment. The MVP keeps successful item effects and records failed items. It does not refund the order.
+
+The physical consumer runs in `--worker-physical` and `--all`. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. `--all` starts both the physical consumer and fulfillment recovery in the same process.
+
+```mermaid
+sequenceDiagram
+  participant MQ as RabbitMQ
+  participant Worker as Physical worker
+  participant PG as PostgreSQL
+  MQ->>Worker: PHYSICAL_FULFILLMENT_REQUESTED
+  Worker->>PG: Check processed_messages
+  Worker->>PG: Claim PENDING item for expectedAttempts
+  Worker->>PG: COMMIT claim
+  Worker->>PG: BEGIN lock order, payment, item, inventory, reservation, shipment
+  Worker->>PG: Reserve inventory, create shipment, confirm reservation
+  Worker->>PG: Complete item, events, finalize, processed_messages
+  Worker->>PG: COMMIT
+  Worker->>MQ: ACK
+```
+
+### Transaction boundaries and lock ordering
+
+The shared item claim commits before fulfillment starts. The fulfillment transaction never waits on RabbitMQ. Lock ordering is:
+
+```text
+Order → Payment → Order Item → Inventory → Reservation → Shipment
+```
+
+Quantity and product identity always come from the persisted order item. RabbitMQ payloads are not trusted for stock changes.
+
+### Atomic reservation, confirmation and release
+
+```sql
+UPDATE inventories
+SET
+  available_quantity = available_quantity - $quantity,
+  reserved_quantity = reserved_quantity + $quantity,
+  updated_at = NOW()
+WHERE product_id = $productId
+  AND available_quantity >= $quantity
+RETURNING *;
+```
+
+Each order item has at most one reservation. `RESERVED` does not decrement available stock again. `CONFIRMED` is not reserved or confirmed again. `RELEASED` can be reused only by a valid later processing attempt. Confirmation decreases `reserved_quantity` and leaves `available_quantity` unchanged:
+
+```sql
+UPDATE inventories
+SET
+  reserved_quantity = reserved_quantity - $quantity,
+  updated_at = NOW()
+WHERE id = $inventoryId
+  AND reserved_quantity >= $quantity
+RETURNING *;
+```
+
+Release is used for unexpected historical `RESERVED` rows during authorized recovery. Confirmed reservations are not released. Completed shipments are not restocked. A shipment-creation failure inside the fulfillment transaction rolls the reservation back automatically.
+
+### Shipment simulation and insufficient stock
+
+One shipment is created per physical order item with a stable tracking code derived from the order item id. Successful simulated status is `CREATED`. The order item completes at that point and does not wait for `SHIPPED` or `DELIVERED`. Insufficient stock is a business failure with reason `INSUFFICIENT_INVENTORY`. The item is marked `FAILED`, the parent order is recalculated, the processed message is recorded, and the delivery is acknowledged. Ordinary insufficient-stock failures are not dead-lettered.
+
+### Idempotency, retry, recovery and DLQ
+
+Duplicate message ids and competing message ids for the same completed item verify the confirmed reservation and shipment, then acknowledge without changing inventory. Transport retries use `orderflow.fulfillment.physical.retry` and preserve `messageId`. Exhausted transport retries and invalid messages go to `orderflow.fulfillment.physical.dlq`. There is no automatic DLQ replay.
+
+Authorize physical processing with:
+
+```bash
+PHYSICAL_RECOVERY_ENABLED=true node backend/dist/main.js --all
+PHYSICAL_RECOVERY_ENABLED=true node backend/dist/main.js --worker-recovery
+```
+
+### Known limitations
+
+Redis is optional and is not required for inventory correctness. Shipment creation is simulated internally. Financial compensation is not implemented. Physical recovery remains gated by `PHYSICAL_RECOVERY_ENABLED`.
+
+## Manual fulfillment retry
+
+Manual retry lives in `OrdersModule` and reuses the existing claim, outbox, recovery and finalization path. It does not retry payment, create a new charge, or introduce tables, queues or a separate module.
+
+```http
+POST /api/v1/orders/:id/retry
+POST /api/v1/orders/:id/items/:itemId/retry
+```
+
+Both endpoints require JWT authentication. HTTP 202 means retry work was scheduled. Workers still fulfill the items asynchronously. HTTP 404 covers a missing order or an item that does not belong to that order. HTTP 409 covers ineligible retries and duplicate concurrent requests.
+
+### Eligibility and state transitions
+
+The order must exist, payment must be `SUCCEEDED`, and the order must not be `CANCELLED` or `COMPLETED`. Eligible items are `FAILED` and have a retryable failure reason. `INSUFFICIENT_INVENTORY` is retryable. Integrity failures, invalid relationships and inconsistent persisted effects are not. `COMPLETED`, `CANCELLED`, `PENDING`, `PROCESSING` and `RETRY_PENDING` items are not retried. Automatic recovery remains responsible for `RETRY_PENDING`.
+
+Manual retry performs `FAILED → PENDING`. It preserves `attempts`, product snapshots, historical events, processed messages and successful fulfillment effects. It clears the processing lease, `nextRetryAt`, `completedAt` and the current item `failureReason`. A paid `FAILED` or `PARTIALLY_FAILED` order may reopen to `PROCESSING`. A `PROCESSING` order can accept retry of remaining eligible failed items. `OrderFinalizationService` still refuses ordinary terminal reopenings; only this explicit retry path sets the parent order back to `PROCESSING`. After workers finish, the existing finalizer writes `COMPLETED`, `FAILED` or `PARTIALLY_FAILED`.
+
+### Attempt budget and stale messages
+
+Attempts stay monotonic:
+
+```text
+newMaxAttempts = min(max(currentMaxAttempts, currentAttempts + additionalAttempts), maxTotalAttempts)
+```
+
+`MANUAL_RETRY_ADDITIONAL_ATTEMPTS` defaults to 3. `MANUAL_RETRY_MAX_TOTAL_ATTEMPTS` defaults to 12. Retry is rejected when current attempts have reached the lifetime limit or no remaining budget exists. An existing `maxAttempts` value is never lowered, including historical rows that already exceed the configured lifetime limit. The retry API does not increment `attempts`. The worker increments attempts only after a successful claim.
+
+RabbitMQ messages keep `expectedAttempts`. After retry, `expectedAttempts` equals the preserved attempts value. Older messages cannot claim the new generation because claim requires `attempts = expectedAttempts`. Each retry inserts a new outbox row and a new message id.
+
+### Transaction, locking and concurrency
+
+Retry scheduling uses one PostgreSQL transaction. Redis is not required. Network calls stay outside the transaction. Lock ordering is:
+
+```text
+Order → Payment → Order Items
+```
+
+Multiple items are locked in ascending id order. Physical retries then lock inventory, reservation and shipment rows and reject confirmed reservations, live `RESERVED` rows and existing shipments. Digital and subscription retries reject an existing entitlement or activation.
+
+The first successful request changes `FAILED` to `PENDING` and writes one `RETRY_SCHEDULED` event plus one outbox event per item. Concurrent duplicates observe the new status and return HTTP 409. They do not replay the original HTTP response. No idempotency table is added.
+
+Outbox event types remain `DIGITAL_FULFILLMENT_REQUESTED`, `SUBSCRIPTION_FULFILLMENT_REQUESTED` and `PHYSICAL_FULFILLMENT_REQUESTED`. The API does not publish to RabbitMQ. Payment retry and refunds are outside this phase.
+
+## Order cancellation
+
+Order cancellation lives in `OrdersModule`. It does not introduce tables, queues, workers or refunds.
+
+```http
+POST /api/v1/orders/:id/cancel
+```
+
+The endpoint requires JWT authentication. Authenticated customers share the same demonstration dashboard, matching the existing access policy. HTTP 200 is returned for a successful cancellation and for an already cancelled order. HTTP 404 is returned for a missing order. HTTP 409 is returned when cancellation is no longer allowed.
+
+### Eligibility
+
+Cancellation is allowed only when all of the following are true:
+
+- Order status is `PENDING`.
+- Payment status is `PENDING`.
+- Payment processing has never started.
+- Payment attempts are zero.
+- Every order item is still `PENDING`.
+- No digital entitlement, subscription activation, inventory reservation or shipment exists.
+
+Cancellation is rejected when payment is `PROCESSING`, `SUCCEEDED`, `FAILED`, `TIMEOUT` or otherwise unresolved. Paid, processing, completed, failed and partially failed orders cannot be cancelled. Paid orders cannot be cancelled because refunds are outside this MVP.
+
+### Transaction, locking and races
+
+Cancellation uses one PostgreSQL transaction. Redis is not required. Lock ordering is:
+
+```text
+Order → Payment → Order Items
+```
+
+Items are locked in ascending id order. After the locks are held, eligibility is revalidated. Guarded updates then set the order to `CANCELLED`, the pending payment to `CANCELLED`, and pending items to `CANCELLED`. Amount, reference, attempts and audit history stay unchanged. One `ORDER_CANCELLED` event is appended in the same transaction.
+
+The payment worker claim and payment recovery also lock the parent order first, then the payment. Two race outcomes are possible:
+
+- Cancellation commits first: the payment stays `CANCELLED` with zero attempts and is never charged.
+- Payment claim commits first: the payment is `PROCESSING` and cancellation returns HTTP 409.
+
+Duplicate cancellation requests return the existing cancelled state. Concurrent cancellation requests produce exactly one `ORDER_CANCELLED` event. An already paid order is never cancelled.
+
+### Outbox, recovery and idempotency
+
+Order creation still writes `PAYMENT_REQUESTED` in the same transaction as the order. Cancellation does not delete that historical outbox row. If the event is published later, or a duplicate delivery arrives, the payment worker treats the cancelled order as a no-op, records the processed message where appropriate, and acknowledges only after the database transaction commits. Valid cancelled-order messages are not sent to the DLQ.
+
+Recovery ignores cancelled payments. Stale pending recovery only selects `PENDING` payments whose parent order is still `PENDING`. A cancelled payment cannot be recovered, reconciled or charged later.
+## Dynamic local Prometheus discovery
+
+Local application processes now bind their metrics listener with `server.listen(0)` when `METRICS_PORT` is not set. The listener callback obtains the allocated port and only then atomically writes one Prometheus file-SD registration under `deploy/monitoring/prometheus/targets/`. Each JSON target includes `execution_mode`, `service_name`, `process`, and a unique `instance`, plus PID metadata used for stale cleanup. Graceful shutdown closes the listener and removes its own file; startup removes only files whose recorded PID is no longer alive, so active registrations are never deleted.
+
+`deploy/monitoring/prometheus/prometheus.yml` reads `targets/*.json` with `file_sd_configs` and the monitoring Compose service mounts that directory read-only. Prometheus therefore notices new and removed local processes on its normal file-SD refresh interval without a restart. RabbitMQ and Prometheus self-scrape jobs remain static, and the Docker configuration remains static because Docker services have stable DNS names and explicit port 9100 bindings.

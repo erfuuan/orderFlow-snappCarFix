@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
@@ -15,6 +15,11 @@ import {
 import { buildOutboxEnvelope, PermanentOutboxError, routingKeyForEventType } from '../outbox-message.js';
 import { calculateRetryDelayMs, sanitizeOutboxError } from '../outbox.retry.js';
 import { OutboxService, type ClaimedOutboxEvent } from './outbox.service.js';
+import { MetricsService } from '../../observe/metrics/metrics.service.js';
+import { ROOT_CONTEXT, SpanKind } from '@opentelemetry/api';
+import { contextFromDurableTrace, readTraceContextFromPayload } from '../../observe/tracing/trace-context.js';
+import { setWorkerRole, withContext, withSpan } from '../../observe/tracing/tracing.service.js';
+import { SPAN_OUTBOX_PUBLISH, SPAN_RECOVERY_OUTBOX } from '../../observe/tracing/tracing.constants.js';
 
 type OutboxMetrics = {
   publicationSuccess: number;
@@ -47,11 +52,15 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
     private readonly producer: RabbitmqProducer,
     private readonly schedulerRegistry: SchedulerRegistry,
     config: ConfigService,
+    @Optional() private readonly metricsService?: MetricsService,
   ) {
     this.settings = readOutboxSettings(config);
   }
 
   onModuleInit(): void {
+    if (this.schedulerRegistry.doesExist('cron', OUTBOX_PUBLISHER_CRON_NAME)) {
+      throw new Error('Outbox publisher is already registered');
+    }
     const job = CronJob.from({
       cronTime: this.settings.cronExpression,
       onTick: () => this.publishPendingEvents(),
@@ -133,6 +142,15 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
       const recovered = await this.outbox.recoverExpiredLeases(this.settings.batchSize, this.settings.maxAttempts);
       if (recovered.length > 0) {
         this.metrics.expiredLeaseRecovery += recovered.length;
+        this.metricsService?.recordExpiredLease('outbox');
+        await withSpan(SPAN_RECOVERY_OUTBOX, async (span) => {
+          setWorkerRole('outbox');
+          span.setAttributes({
+            'recovery.type': 'outbox',
+            'recovery.expired_leases': recovered.length,
+            'recovery.outcome': 'recovered',
+          });
+        });
         this.logger.warn({
           msg: 'Recovered expired outbox leases',
           context: OutboxPublisherService.name,
@@ -150,6 +168,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
           this.settings.leaseDurationMs,
         );
         if (claimed.length === 0) break;
+        this.metricsService?.recordOutboxClaimed(claimed.length);
 
         this.logger.log({
           msg: 'Claimed outbox events',
@@ -158,7 +177,12 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
           batchSize: claimed.length,
         });
 
-        await Promise.all(claimed.map((event) => this.publishClaimed(event)));
+        this.metricsService?.setOutboxActiveJobs(claimed.length);
+        try {
+          await Promise.all(claimed.map((event) => this.publishClaimed(event)));
+        } finally {
+          this.metricsService?.setOutboxActiveJobs(0);
+        }
         processed += claimed.length;
       }
 
@@ -191,6 +215,30 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async publishClaimed(event: ClaimedOutboxEvent): Promise<void> {
+    const persisted = readTraceContextFromPayload(event.payload);
+    const parent = contextFromDurableTrace(persisted) ?? ROOT_CONTEXT;
+    await withContext(parent, () =>
+      withSpan(
+        SPAN_OUTBOX_PUBLISH,
+        async (span) => {
+          setWorkerRole('outbox');
+          span.setAttributes({
+            'outbox.event_type': event.eventType,
+            'outbox.attempt': event.attempts,
+          });
+          const orderId = this.correlationId(event);
+          if (orderId) span.setAttribute('order.id', orderId);
+          await this.publishClaimedInSpan(event, span);
+        },
+        { kind: SpanKind.PRODUCER },
+      ),
+    );
+  }
+
+  private async publishClaimedInSpan(
+    event: ClaimedOutboxEvent,
+    span: { setAttribute: (key: string, value: string | number) => void },
+  ): Promise<void> {
     const started = Date.now();
     const correlationId = this.correlationId(event);
     try {
@@ -206,6 +254,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
           attempts: event.attempts,
           errorCode: 'OWNERSHIP_LOST',
         });
+        span.setAttribute('outbox.outcome', 'ownership_lost');
         return;
       }
 
@@ -236,11 +285,18 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
           durationMs,
           errorCode: 'AMBIGUOUS_PUBLICATION',
         });
+        span.setAttribute('outbox.outcome', 'ambiguous');
         return;
       }
 
+      span.setAttribute('outbox.outcome', 'published');
       this.metrics.publicationSuccess += 1;
       this.metrics.lastPublicationLatencyMs = durationMs;
+      this.metricsService?.recordOutboxPublish(
+        'confirmed',
+        durationMs / 1000,
+        Math.max(0, (Date.now() - event.createdAt.getTime()) / 1000),
+      );
       this.logger.log({
         msg: 'Published outbox event',
         context: OutboxPublisherService.name,
@@ -253,12 +309,14 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
         durationMs,
       });
     } catch (error) {
+      span.setAttribute('outbox.outcome', 'failure');
       await this.handlePublishFailure(event, error, Date.now() - started);
     }
   }
 
   private async handlePublishFailure(event: ClaimedOutboxEvent, error: unknown, durationMs: number): Promise<void> {
     this.metrics.publicationFailure += 1;
+    this.metricsService?.recordOutboxPublish('failure', durationMs / 1000);
     const lastError = sanitizeOutboxError(error, OUTBOX_LAST_ERROR_MAX_LENGTH);
     const errorCode = this.errorCode(error);
     const permanent = this.isPermanent(error);
@@ -343,6 +401,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
       }
 
       this.metrics.retryCount += 1;
+      this.metricsService?.recordOutboxPublish('retry', durationMs / 1000);
       this.logger.warn({
         msg: 'Scheduled outbox retry',
         context: OutboxPublisherService.name,

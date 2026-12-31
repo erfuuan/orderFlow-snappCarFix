@@ -26,6 +26,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
   controllers: isBackendEnabled() ? [AuthController] : [],
   providers: [
     AuthService,
+    JwtAuthGuard,
     ...(isBackendEnabled() ? [{ provide: APP_GUARD, useClass: JwtAuthGuard }] : []),
   ],
   exports: [AuthService],

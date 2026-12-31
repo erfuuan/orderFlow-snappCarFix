@@ -13,8 +13,8 @@ export type ApiChecklistItem = {
     | "createProduct"
     | "updateProduct"
     | "listInventories"
-    | "listReservations"
-    | "adjustInventory"
+    | "getInventory"
+    | "restockInventory"
     | "listOrders"
     | "createOrder"
     | "getOrder"
@@ -23,6 +23,7 @@ export type ApiChecklistItem = {
     | "cancelOrder"
     | "listPayments"
     | "listShipments"
+    | "getShipment"
     | "listSubscriptions"
     | "listDigital"
     | "listEvents"
@@ -42,17 +43,18 @@ export const API_CHECKLIST: ApiChecklistItem[] = [
   { method: "GET", path: "/api/v1/products", purposeKey: "listProducts", exists: true },
   { method: "POST", path: "/api/v1/products", purposeKey: "createProduct", exists: true },
   { method: "PATCH", path: "/api/v1/products/:id", purposeKey: "updateProduct", exists: true },
-  { method: "GET", path: "/api/v1/inventories", purposeKey: "listInventories", exists: false },
-  { method: "GET", path: "/api/v1/inventories/:id/reservations", purposeKey: "listReservations", exists: false },
-  { method: "POST", path: "/api/v1/inventories/:id/adjust", purposeKey: "adjustInventory", exists: false },
+  { method: "GET", path: "/api/v1/inventories", purposeKey: "listInventories", exists: true },
+  { method: "GET", path: "/api/v1/inventories/:id", purposeKey: "getInventory", exists: true },
+  { method: "POST", path: "/api/v1/inventories/:id/restock", purposeKey: "restockInventory", exists: true },
   { method: "GET", path: "/api/v1/orders", purposeKey: "listOrders", exists: true },
   { method: "POST", path: "/api/v1/orders", purposeKey: "createOrder", exists: true },
   { method: "GET", path: "/api/v1/orders/:id", purposeKey: "getOrder", exists: true },
-  { method: "POST", path: "/api/v1/orders/:id/retry", purposeKey: "retryOrder", exists: false },
-  { method: "POST", path: "/api/v1/orders/:id/items/:itemId/retry", purposeKey: "retryItem", exists: false },
-  { method: "POST", path: "/api/v1/orders/:id/cancel", purposeKey: "cancelOrder", exists: false },
+  { method: "POST", path: "/api/v1/orders/:id/retry", purposeKey: "retryOrder", exists: true },
+  { method: "POST", path: "/api/v1/orders/:id/items/:itemId/retry", purposeKey: "retryItem", exists: true },
+  { method: "POST", path: "/api/v1/orders/:id/cancel", purposeKey: "cancelOrder", exists: true },
   { method: "GET", path: "/api/v1/payments", purposeKey: "listPayments", exists: true },
-  { method: "GET", path: "/api/v1/shipments", purposeKey: "listShipments", exists: false },
+  { method: "GET", path: "/api/v1/shipments", purposeKey: "listShipments", exists: true },
+  { method: "GET", path: "/api/v1/shipments/:id", purposeKey: "getShipment", exists: true },
   { method: "GET", path: "/api/v1/subscriptions", purposeKey: "listSubscriptions", exists: true },
   { method: "GET", path: "/api/v1/digital-entitlements", purposeKey: "listDigital", exists: true },
   { method: "GET", path: "/api/v1/order-events", purposeKey: "listEvents", exists: false },

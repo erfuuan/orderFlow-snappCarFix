@@ -3,6 +3,7 @@ import {
   PermanentFulfillmentMessageError,
   readRetryCount,
   validateDigitalFulfillmentEnvelope,
+  validatePhysicalFulfillmentEnvelope,
   validateSubscriptionFulfillmentEnvelope,
 } from './fulfillment-message.js';
 
@@ -40,6 +41,19 @@ describe('digital fulfillment messages', () => {
         correlationId: subscription.correlationId,
       }),
     ).toEqual(subscription);
+  });
+
+  it('accepts a physical envelope and treats a missing expectedAttempts as generation 0', () => {
+    const physical = {
+      ...envelope,
+      eventType: 'PHYSICAL_FULFILLMENT_REQUESTED' as const,
+    };
+    expect(
+      validatePhysicalFulfillmentEnvelope(physical, {
+        messageId: physical.messageId,
+        correlationId: physical.correlationId,
+      }),
+    ).toEqual({ ...physical, payload: { ...physical.payload, expectedAttempts: 0 } });
   });
 
   it('rejects malformed JSON, versions, types and identifiers', () => {

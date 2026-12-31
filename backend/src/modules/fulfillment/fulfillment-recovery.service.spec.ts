@@ -25,6 +25,7 @@ describe('FulfillmentRecoveryService', () => {
   const fulfillment = {
     listRecoverableFulfillmentItems: vi.fn(),
     recoverExpiredFulfillmentItem: vi.fn(),
+    recoverStalePendingFulfillmentItem: vi.fn(),
     dispatchDueFulfillmentRetry: vi.fn(),
   };
   const scheduler = {
@@ -43,6 +44,7 @@ describe('FulfillmentRecoveryService', () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     vi.clearAllMocks();
+    scheduler.doesExist.mockReturnValue(false);
     fulfillment.listRecoverableFulfillmentItems.mockResolvedValue([]);
     service = new FulfillmentRecoveryService(
       fulfillment as unknown as FulfillmentService,
@@ -52,6 +54,12 @@ describe('FulfillmentRecoveryService', () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it('refuses a second recovery registration in the same process', () => {
+    scheduler.doesExist.mockReturnValue(true);
+    expect(() => service.onModuleInit()).toThrow(/already registered/);
+    expect(scheduler.addCronJob).not.toHaveBeenCalled();
+  });
 
   it('skips overlapping cron executions', async () => {
     let release!: () => void;
@@ -78,5 +86,14 @@ describe('FulfillmentRecoveryService', () => {
     await service.recoverFulfillment();
     expect(fulfillment.recoverExpiredFulfillmentItem).toHaveBeenCalledWith('o1', 'i1', 'o1');
     expect(fulfillment.dispatchDueFulfillmentRetry).toHaveBeenCalledWith('o2', 'i2', 'o2');
+  });
+
+  it('recovers stale pending items', async () => {
+    fulfillment.listRecoverableFulfillmentItems.mockResolvedValue([
+      { orderId: 'o3', orderItemId: 'i3', productType: 'DIGITAL', kind: 'pending' },
+    ]);
+    fulfillment.recoverStalePendingFulfillmentItem.mockResolvedValue('recovered');
+    await service.recoverFulfillment();
+    expect(fulfillment.recoverStalePendingFulfillmentItem).toHaveBeenCalledWith('o3', 'i3', 'o3');
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
@@ -7,6 +7,9 @@ import { describeError } from '../../common/describe-error.js';
 import { readFulfillmentSettings, type FulfillmentSettings } from './fulfillment.config.js';
 import { FULFILLMENT_RECOVERY_CRON_NAME } from './fulfillment.constants.js';
 import { FulfillmentService } from './fulfillment.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import { SPAN_RECOVERY_FULFILLMENT } from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { setWorkerRole, withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 
 @Injectable()
 export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy {
@@ -21,11 +24,15 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
     private readonly fulfillment: FulfillmentService,
     private readonly schedulerRegistry: SchedulerRegistry,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readFulfillmentSettings(config);
   }
 
   onModuleInit(): void {
+    if (this.schedulerRegistry.doesExist('cron', FULFILLMENT_RECOVERY_CRON_NAME)) {
+      throw new Error('Fulfillment recovery is already registered');
+    }
     const job = CronJob.from({
       cronTime: this.settings.recoveryCronExpression,
       onTick: () => this.recoverFulfillment(),
@@ -85,10 +92,39 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
   }
 
   private async processBatch(): Promise<void> {
+    const started = Date.now();
     try {
       const candidates = await this.fulfillment.listRecoverableFulfillmentItems(this.settings.recoveryBatchSize);
-      if (candidates.length === 0) return;
+      if (candidates.length === 0) {
+        this.metrics?.recordRecoveryRun('fulfillment', 'success', Math.max(0, (Date.now() - started) / 1000));
+        return;
+      }
 
+      await withSpan(SPAN_RECOVERY_FULFILLMENT, async (span) => {
+        setWorkerRole('recovery');
+        span.setAttributes({
+          'recovery.type': 'fulfillment',
+          'recovery.item_count': candidates.length,
+        });
+        await this.recoverCandidates(candidates);
+        span.setAttribute('recovery.outcome', 'completed');
+      });
+      this.metrics?.recordRecoveryRun('fulfillment', 'success', Math.max(0, (Date.now() - started) / 1000));
+    } catch (error) {
+      this.metrics?.recordRecoveryRun('fulfillment', 'failure', Math.max(0, (Date.now() - started) / 1000));
+      this.logger.error({
+        msg: 'Fulfillment recovery batch failed',
+        context: FulfillmentRecoveryService.name,
+        workerId: this.workerId,
+        errorCode: 'RECOVERY_FAILED',
+        err: describeError(error),
+      });
+    }
+  }
+
+  private async recoverCandidates(
+    candidates: Awaited<ReturnType<FulfillmentService['listRecoverableFulfillmentItems']>>,
+  ): Promise<void> {
       this.logger.warn({
         msg: 'Recovering fulfillment items',
         context: FulfillmentRecoveryService.name,
@@ -107,8 +143,29 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
                 candidate.orderId,
               );
               if (result === 'recovered') {
+                this.metrics?.recordExpiredLease('fulfillment');
+                this.metrics?.recordRecoveryItem('fulfillment_expired', 'recovered');
                 this.logger.warn({
                   msg: 'Expired fulfillment lease recovered',
+                  context: FulfillmentRecoveryService.name,
+                  workerId: this.workerId,
+                  orderId: candidate.orderId,
+                  orderItemId: candidate.orderItemId,
+                  productType: candidate.productType,
+                });
+              }
+              return;
+            }
+            if (candidate.kind === 'pending') {
+              const result = await this.fulfillment.recoverStalePendingFulfillmentItem(
+                candidate.orderId,
+                candidate.orderItemId,
+                candidate.orderId,
+              );
+              if (result === 'recovered' || result === 'failed') {
+                this.metrics?.recordRecoveryItem('fulfillment_pending', result);
+                this.logger.warn({
+                  msg: result === 'failed' ? 'Stale pending fulfillment recovery exhausted' : 'Stale pending fulfillment recovered',
                   context: FulfillmentRecoveryService.name,
                   workerId: this.workerId,
                   orderId: candidate.orderId,
@@ -124,6 +181,8 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
               candidate.orderId,
             );
             if (result === 'dispatched') {
+              this.metrics?.recordRecoveryItem('fulfillment_retry', 'dispatched');
+              this.metrics?.recordRetryScheduled('automatic', candidate.productType);
               this.logger.log({
                 msg: 'Fulfillment retry dispatched',
                 context: FulfillmentRecoveryService.name,
@@ -136,14 +195,5 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
           }),
         );
       }
-    } catch (error) {
-      this.logger.error({
-        msg: 'Fulfillment recovery batch failed',
-        context: FulfillmentRecoveryService.name,
-        workerId: this.workerId,
-        errorCode: 'RECOVERY_FAILED',
-        err: describeError(error),
-      });
-    }
   }
 }

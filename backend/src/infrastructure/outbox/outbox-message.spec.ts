@@ -68,6 +68,20 @@ describe('outbox message', () => {
     expect(() => validatePaymentRequestedPayload({ paymentId: event.payload.paymentId })).toThrow(/orderId/);
   });
 
+  it('strips durable trace context before building the published envelope', () => {
+    const envelope = buildOutboxEnvelope({
+      ...event,
+      payload: {
+        ...event.payload,
+        traceContext: {
+          traceparent: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01',
+        },
+      },
+    });
+    expect(envelope.payload).toEqual(event.payload);
+    expect(envelope.payload).not.toHaveProperty('traceContext');
+  });
+
   it('serializes bigint values as strings', () => {
     const envelope = buildOutboxEnvelope(event);
     const serialized = serializeOutboxMessage({

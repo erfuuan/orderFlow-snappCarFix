@@ -39,15 +39,26 @@ describe('validateEnv', () => {
       FULFILLMENT_CONSUMER_PREFETCH: 20,
       FULFILLMENT_PROCESSING_LEASE_MS: 30_000,
       FULFILLMENT_MAX_ATTEMPTS: 3,
+      MANUAL_RETRY_ADDITIONAL_ATTEMPTS: 3,
+      MANUAL_RETRY_MAX_TOTAL_ATTEMPTS: 12,
       FULFILLMENT_TRANSPORT_RETRY_DELAY_MS: 10_000,
       FULFILLMENT_RECOVERY_BATCH_SIZE: 100,
       ORDER_CREATE_RATE_LIMIT: 30,
       ORDER_CREATE_RATE_LIMIT_WINDOW_MS: 60_000,
       JWT_EXPIRES_IN: '24h',
+      POSTGRES_POOL_MAX: 10,
+      REDIS_DB: 0,
+      FULFILLMENT_PENDING_RECOVERY_GRACE_MS: 60_000,
       AUTH_LOGIN_RATE_LIMIT: 10,
       AUTH_SIGNUP_RATE_LIMIT: 5,
       AUTH_RATE_LIMIT_WINDOW_MS: 60_000,
       CORS_ORIGINS: ['http://a.test', 'http://b.test'],
+      METRICS_ENABLED: true,
+      METRICS_HOST: '127.0.0.1',
+      METRICS_SNAPSHOT_INTERVAL_MS: 15_000,
+      TRACING_ENABLED: true,
+      OTEL_TRACES_SAMPLER_ARG: 1,
+      OTEL_BSP_MAX_QUEUE_SIZE: 2048,
     });
   });
 
@@ -97,5 +108,26 @@ describe('validateEnv', () => {
     expect(() =>
       validateEnv({ ...required, PAYMENT_RECOVERY_CONCURRENCY: '20', PAYMENT_RECOVERY_BATCH_SIZE: '10' }),
     ).toThrow(/PAYMENT_RECOVERY_CONCURRENCY/);
+  });
+
+  it('rejects a JWT lifetime longer than 7 days', () => {
+    expect(() => validateEnv({ ...required, JWT_EXPIRES_IN: '8d' })).toThrow(/JWT_EXPIRES_IN/);
+  });
+
+  it('rejects incompatible tracing batch settings', () => {
+    expect(() =>
+      validateEnv({ ...required, OTEL_BSP_MAX_EXPORT_BATCH_SIZE: '4096', OTEL_BSP_MAX_QUEUE_SIZE: '2048' }),
+    ).toThrow(/OTEL_BSP_MAX_EXPORT_BATCH_SIZE/);
+    expect(() => validateEnv({ ...required, OTEL_TRACES_SAMPLER_ARG: '1.5' })).toThrow(/OTEL_TRACES_SAMPLER_ARG/);
+  });
+
+  it('rejects a manual retry budget larger than the lifetime attempt limit', () => {
+    expect(() =>
+      validateEnv({
+        ...required,
+        MANUAL_RETRY_ADDITIONAL_ATTEMPTS: '8',
+        MANUAL_RETRY_MAX_TOTAL_ATTEMPTS: '4',
+      }),
+    ).toThrow(/MANUAL_RETRY_ADDITIONAL_ATTEMPTS/);
   });
 });

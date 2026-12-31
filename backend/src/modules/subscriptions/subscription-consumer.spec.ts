@@ -119,7 +119,7 @@ describe('SubscriptionConsumer', () => {
     const delivery = message({}, 'not-json');
     await consumer.handleDelivery(delivery, channel as unknown as Channel);
     expect(channel.ack).not.toHaveBeenCalled();
-    expect(host.requeueAfterFailedTransfer).toHaveBeenCalledWith(channel, delivery, 10_000);
+    expect(host.requeueAfterFailedTransfer).toHaveBeenCalledWith(channel, delivery, 10_000, 'subscription');
   });
 
   it('publishes a delayed retry and acks only after confirmation', async () => {
@@ -144,7 +144,7 @@ describe('SubscriptionConsumer', () => {
     const delivery = message();
     await consumer.handleDelivery(delivery, channel as unknown as Channel);
     expect(channel.ack).not.toHaveBeenCalled();
-    expect(host.requeueAfterFailedTransfer).toHaveBeenCalledWith(channel, delivery, 10_000);
+    expect(host.requeueAfterFailedTransfer).toHaveBeenCalledWith(channel, delivery, 10_000, 'subscription');
   });
 
   it('dead-letters after transport retries are exhausted', async () => {

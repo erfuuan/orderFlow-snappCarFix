@@ -23,7 +23,7 @@ type AuthContextValue = {
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-const AUTH_ROUTES = new Set(["/login", "/signup"]);
+const AUTH_ROUTES = new Set(["/login", "/signup", "/forgot-password"]);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();

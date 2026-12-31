@@ -14,7 +14,7 @@ import type {
   DigitalEntitlement,
   HealthReport,
   Inventory,
-  InventoryReservation,
+  InventoryDetail,
   ListParams,
   OrderDetail,
   OrderEvent,
@@ -25,6 +25,7 @@ import type {
   Payment,
   Product,
   ProductType,
+  RetryOrderResponse,
   Shipment,
   Subscription,
   SystemSnapshot,
@@ -59,7 +60,9 @@ function listQuery(params: ListParams = {}): string {
     paymentStatus: params.paymentStatus,
     productType: params.productType,
     productId: params.productId,
+    orderId: params.orderId,
     orderItemId: params.orderItemId,
+    trackingCode: params.trackingCode,
     from: params.from,
     to: params.to,
   });
@@ -182,19 +185,19 @@ function mapOrderDetail(order: OrderDetailApi): OrderDetail {
   };
 }
 
-export async function getAppInfo(): Promise<AppInfo> {
+async function getAppInfo(): Promise<AppInfo> {
   return apiRequest<AppInfo>("/");
 }
 
-export async function getHealth(): Promise<HealthReport> {
+async function getHealth(): Promise<HealthReport> {
   return apiRequestAllowing<HealthReport>("/health", [503]);
 }
 
-export async function getHealthReady(): Promise<HealthReport> {
+async function getHealthReady(): Promise<HealthReport> {
   return apiRequestAllowing<HealthReport>("/health/ready", [503]);
 }
 
-export async function getHealthLive(): Promise<{ status: string }> {
+async function getHealthLive(): Promise<{ status: string }> {
   return apiRequest<{ status: string }>("/health/live");
 }
 
@@ -243,17 +246,17 @@ export async function updateProduct(id: string, input: UpdateProductInput): Prom
 
 export async function listInventories(params: ListParams = {}): Promise<Paginated<Inventory>> {
   if (preview()) return previewApi.listInventories(params);
-  return apiRequest(`/inventories${toQuery(params)}`);
+  return toPaginated(await apiRequest<ApiPaginated<Inventory>>(`/inventories${listQuery(params)}`));
 }
 
-export async function listReservations(inventoryId: string): Promise<InventoryReservation[]> {
-  if (preview()) return previewApi.listReservations(inventoryId);
-  return apiRequest(`/inventories/${inventoryId}/reservations`);
+export async function getInventory(id: string): Promise<InventoryDetail> {
+  if (preview()) return previewApi.getInventory(id);
+  return apiRequest(`/inventories/${id}`);
 }
 
-export async function adjustInventory(inventoryId: string, delta: number): Promise<Inventory> {
-  if (preview()) return previewApi.adjustInventory(inventoryId, delta);
-  return apiRequest(`/inventories/${inventoryId}/adjust`, { method: "POST", body: JSON.stringify({ delta }) });
+export async function restockInventory(inventoryId: string, quantity: number): Promise<Inventory> {
+  if (preview()) return previewApi.adjustInventory(inventoryId, quantity);
+  return apiRequest(`/inventories/${inventoryId}/restock`, { method: "POST", body: JSON.stringify({ quantity }) });
 }
 
 export async function listOrders(params: ListParams = {}): Promise<Paginated<OrderSummary>> {
@@ -273,19 +276,19 @@ export async function createOrder(input: CreateOrderInput, idempotencyKey: strin
   });
 }
 
-export async function retryOrder(id: string): Promise<OrderDetail> {
+export async function retryOrder(id: string): Promise<RetryOrderResponse> {
   if (preview()) return previewApi.retryOrder(id);
   return apiRequest(`/orders/${id}/retry`, { method: "POST" });
 }
 
-export async function retryOrderItem(orderId: string, itemId: string): Promise<OrderDetail> {
+export async function retryOrderItem(orderId: string, itemId: string): Promise<RetryOrderResponse> {
   if (preview()) return previewApi.retryItem(orderId, itemId);
   return apiRequest(`/orders/${orderId}/items/${itemId}/retry`, { method: "POST" });
 }
 
 export async function cancelOrder(id: string): Promise<OrderDetail> {
   if (preview()) return previewApi.cancelOrder(id);
-  return apiRequest(`/orders/${id}/cancel`, { method: "POST" });
+  return mapOrderDetail(await apiRequest<OrderDetailApi>(`/orders/${id}/cancel`, { method: "POST" }));
 }
 
 export async function listPayments(params: ListParams = {}): Promise<Paginated<Payment>> {
@@ -295,7 +298,17 @@ export async function listPayments(params: ListParams = {}): Promise<Paginated<P
 
 export async function listShipments(params: ListParams = {}): Promise<Paginated<Shipment>> {
   if (preview()) return previewApi.listShipments(params);
-  return apiRequest(`/shipments${toQuery(params)}`);
+  return toPaginated(await apiRequest<ApiPaginated<Shipment>>(`/shipments${listQuery(params)}`));
+}
+
+export async function getShipment(id: string): Promise<Shipment> {
+  if (preview()) {
+    const shipments = await previewApi.listShipments({ page: 1, pageSize: 100 });
+    const shipment = shipments.items.find((item) => item.id === id);
+    if (!shipment) throw new Error("Shipment not found");
+    return shipment;
+  }
+  return apiRequest(`/shipments/${id}`);
 }
 
 export async function listSubscriptions(params: ListParams = {}): Promise<Paginated<Subscription>> {

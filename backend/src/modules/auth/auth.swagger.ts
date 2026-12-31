@@ -6,6 +6,7 @@ import {
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
@@ -48,6 +49,39 @@ export const ApiLogin = () =>
     ApiBadRequestResponse({ description: 'Validation failed' }),
     ApiUnauthorizedResponse({ description: 'Invalid phone or password' }),
     ApiTooManyRequestsResponse({ description: 'Login rate limit exceeded' }),
+  );
+
+export const ApiForgotPassword = () =>
+  applyDecorators(
+    ApiOperation({
+      summary: 'Request a password reset OTP',
+      description:
+        'Accepts a phone number and always returns the same success message. A 6-digit OTP is stored in Redis for 2 minutes when the phone belongs to a customer. Unknown phones do not reveal whether an account exists.',
+    }),
+    ApiOkResponse({
+      description: 'Reset request accepted',
+      schema: { example: { message: 'If this phone is registered, a reset code was sent' } },
+    }),
+    ApiBadRequestResponse({ description: 'Validation failed' }),
+    ApiTooManyRequestsResponse({ description: 'Forgot-password rate limit exceeded' }),
+    ApiServiceUnavailableResponse({ description: 'OTP storage is unavailable' }),
+  );
+
+export const ApiResetPassword = () =>
+  applyDecorators(
+    ApiOperation({
+      summary: 'Reset a password with an OTP',
+      description:
+        'Verifies the phone, OTP, and new password. A valid OTP is consumed atomically, the password is hashed with Argon2id, and existing access tokens are invalidated.',
+    }),
+    ApiOkResponse({
+      description: 'Password updated',
+      schema: { example: { message: 'Password updated' } },
+    }),
+    ApiBadRequestResponse({ description: 'Validation failed' }),
+    ApiUnauthorizedResponse({ description: 'Invalid or expired OTP' }),
+    ApiTooManyRequestsResponse({ description: 'Reset-password rate limit exceeded' }),
+    ApiServiceUnavailableResponse({ description: 'OTP verification is unavailable' }),
   );
 
 export const ApiCurrentCustomer = () =>

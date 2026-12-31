@@ -480,4 +480,237 @@ describe('Digital fulfillment PostgreSQL processing (e2e)', () => {
     await expect(fulfillment.recoverExpiredFulfillmentItem(order.id, subscription.id, order.id)).resolves.toBe('recovered');
     await expect(fulfillment.recoverExpiredFulfillmentItem(order.id, physical.id, order.id)).resolves.toBe('skipped');
   });
+
+  it('does not deadlock when digital completion and recovery lock the same order', async () => {
+    const { order, items } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    const claim = await fulfillment.claimItem({
+      orderId: order.id,
+      orderItemId: item.id,
+      expectedProductType: 'DIGITAL',
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+      leaseDurationMs: LEASE_MS,
+      correlationId: order.id,
+      expectedAttempts: 0,
+    });
+    expect(claim.kind).toBe('claimed');
+    if (claim.kind !== 'claimed') return;
+    const messageId = randomUUID();
+    await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        index % 2 === 0
+          ? fulfillment.recoverExpiredFulfillmentItem(order.id, item.id, order.id)
+          : prisma.$transaction(async (tx) => {
+              const locked = await fulfillment.lockOrderPaymentAndItem(tx, order.id, item.id);
+              if (
+                !locked?.leaseValid ||
+                locked.item.processingToken !== claim.claimed.processingToken
+              ) {
+                return;
+              }
+              const created = await digital.createEntitlement(tx, { orderId: order.id, orderItemId: item.id });
+              await fulfillment.completeOwnedItem(tx, {
+                orderId: order.id,
+                orderItemId: item.id,
+                processingToken: claim.claimed.processingToken,
+                consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+                messageId,
+                correlationId: order.id,
+                metadata: { entitlementId: created.id },
+              });
+            }),
+      ),
+    );
+    expect(await prisma.digitalEntitlement.count({ where: { orderItemId: item.id } })).toBe(1);
+    expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } })).status).toBe('COMPLETED');
+  });
+
+  it('completes digital fulfillment while recovery races the same expired item', async () => {
+    const { order, items, customer, products } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    const claim = await fulfillment.claimItem({
+      orderId: order.id,
+      orderItemId: item.id,
+      expectedProductType: 'DIGITAL',
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+      leaseDurationMs: LEASE_MS,
+      correlationId: order.id,
+      expectedAttempts: 0,
+    });
+    expect(claim.kind).toBe('claimed');
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET processing_expires_at = NOW() - INTERVAL '1 second'
+      WHERE id = ${item.id}::uuid
+    `;
+    const [workerResult, recoveryResult] = await Promise.all([
+      worker.processRequested(envelope(order.id, item.id)),
+      fulfillment.recoverExpiredFulfillmentItem(order.id, item.id, order.id),
+    ]);
+    expect(['ack', 'retry']).toContain(workerResult.action);
+    expect(['recovered', 'skipped']).toContain(recoveryResult);
+    const persisted = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(['COMPLETED', 'RETRY_PENDING', 'PROCESSING']).toContain(persisted.status);
+    expect(await prisma.digitalEntitlement.count({ where: { orderItemId: item.id } })).toBeLessThanOrEqual(1);
+    if (persisted.status === 'COMPLETED') {
+      await digital.assertCompletedEntitlement(item.id, customer.id, products[0].id);
+    }
+  });
+
+  it('reconciles an expired digital item that already has a matching entitlement', async () => {
+    const { order, items, customer, products } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    await fulfillment.claimItem({
+      orderId: order.id,
+      orderItemId: item.id,
+      expectedProductType: 'DIGITAL',
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+      leaseDurationMs: LEASE_MS,
+      correlationId: order.id,
+      expectedAttempts: 0,
+    });
+    await prisma.digitalEntitlement.create({
+      data: {
+        customerId: customer.id,
+        productId: products[0].id,
+        orderItemId: item.id,
+      },
+    });
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET processing_expires_at = NOW() - INTERVAL '1 second'
+      WHERE id = ${item.id}::uuid
+    `;
+    await expect(fulfillment.recoverExpiredFulfillmentItem(order.id, item.id, order.id)).resolves.toBe('recovered');
+    const persisted = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(persisted.status).toBe('COMPLETED');
+    expect(await prisma.digitalEntitlement.count({ where: { orderItemId: item.id } })).toBe(1);
+  });
+
+  it('fails an expired digital item whose entitlement identity does not match', async () => {
+    const { order, items, customer } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    const otherProduct = await prisma.product.create({
+      data: { name: `mismatch ${randomUUID()}`, type: 'DIGITAL', price: 100000n },
+    });
+    cleanup.push(async () => {
+      await prisma.digitalEntitlement.deleteMany({ where: { orderItemId: item.id } });
+      await prisma.product.deleteMany({ where: { id: otherProduct.id } });
+    });
+    await fulfillment.claimItem({
+      orderId: order.id,
+      orderItemId: item.id,
+      expectedProductType: 'DIGITAL',
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+      leaseDurationMs: LEASE_MS,
+      correlationId: order.id,
+      expectedAttempts: 0,
+    });
+    await prisma.digitalEntitlement.create({
+      data: {
+        customerId: customer.id,
+        productId: otherProduct.id,
+        orderItemId: item.id,
+      },
+    });
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET processing_expires_at = NOW() - INTERVAL '1 second'
+      WHERE id = ${item.id}::uuid
+    `;
+    await expect(fulfillment.recoverExpiredFulfillmentItem(order.id, item.id, order.id)).resolves.toBe('recovered');
+    const persisted = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(persisted.status).toBe('FAILED');
+    expect(persisted.failureReason).toBe('INCONSISTENT_ENTITLEMENT');
+    expect(await prisma.digitalEntitlement.count({ where: { orderItemId: item.id } })).toBe(1);
+  });
+
+  it('recovers stale paid PENDING items without duplicating unpublished outbox events', async () => {
+    const { order, items } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET updated_at = NOW() - INTERVAL '2 minutes'
+      WHERE id = ${item.id}::uuid
+    `;
+    const listed = await fulfillment.listStalePendingFulfillmentItems(50);
+    expect(listed.some((row) => row.orderItemId === item.id)).toBe(true);
+
+    const [first, second] = await Promise.all([
+      fulfillment.recoverStalePendingFulfillmentItem(order.id, item.id, order.id),
+      fulfillment.recoverStalePendingFulfillmentItem(order.id, item.id, order.id),
+    ]);
+    expect([first, second].filter((result) => result === 'recovered')).toHaveLength(1);
+    expect(await prisma.outboxEvent.count({ where: { aggregateId: item.id } })).toBe(1);
+
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET updated_at = NOW() - INTERVAL '2 minutes'
+      WHERE id = ${item.id}::uuid
+    `;
+    await expect(fulfillment.recoverStalePendingFulfillmentItem(order.id, item.id, order.id)).resolves.toBe('skipped');
+    expect(await prisma.outboxEvent.count({ where: { aggregateId: item.id } })).toBe(1);
+  });
+
+  it('still claims a delayed original message after pending recovery schedules a replacement', async () => {
+    const { order, items } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET updated_at = NOW() - INTERVAL '2 minutes'
+      WHERE id = ${item.id}::uuid
+    `;
+    await expect(fulfillment.recoverStalePendingFulfillmentItem(order.id, item.id, order.id)).resolves.toBe('recovered');
+    const claimed = await fulfillment.claimItem({
+      orderId: order.id,
+      orderItemId: item.id,
+      expectedProductType: 'DIGITAL',
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+      leaseDurationMs: LEASE_MS,
+      correlationId: order.id,
+      expectedAttempts: 0,
+    });
+    expect(claimed.kind).toBe('claimed');
+  });
+
+  it('fails a stale PENDING item after pending recovery outbox events are exhausted', async () => {
+    const { order, items } = await createPaidOrder();
+    const item = items[0];
+    expect(item).toBeDefined();
+    if (!item) return;
+    for (let index = 0; index < 4; index += 1) {
+      await prisma.outboxEvent.create({
+        data: {
+          eventId: randomUUID(),
+          eventType: 'DIGITAL_FULFILLMENT_REQUESTED',
+          aggregateType: 'order_item',
+          aggregateId: item.id,
+          payload: { orderId: order.id, orderItemId: item.id, expectedAttempts: 0 },
+          status: 'PUBLISHED',
+        },
+      });
+    }
+    await prisma.$executeRaw`
+      UPDATE order_items
+      SET updated_at = NOW() - INTERVAL '2 minutes'
+      WHERE id = ${item.id}::uuid
+    `;
+    await expect(fulfillment.recoverStalePendingFulfillmentItem(order.id, item.id, order.id)).resolves.toBe('failed');
+    const persisted = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+    expect(persisted.status).toBe('FAILED');
+    expect(persisted.attempts).toBe(0);
+  });
 });
+

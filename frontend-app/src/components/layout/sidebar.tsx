@@ -47,7 +47,13 @@ export function Sidebar({
       >
         <div className="flex items-center justify-between gap-3 px-4 py-5">
           <div className="flex items-center gap-3 overflow-hidden">
-            <Image src="/snapp-carfix-logo.png" alt={t("logoAlt")} width={collapsed ? 40 : 132} height={40} className="h-10 w-auto object-contain" />
+            <Image
+              src={collapsed ? "/snapp-carfix-icon.png" : "/snapp-carfix-wordmark.png"}
+              alt={t("logoAlt")}
+              width={collapsed ? 40 : 76}
+              height={40}
+              className={collapsed ? "h-10 w-10 rounded-lg object-contain" : "h-10 w-auto object-contain"}
+            />
           </div>
           <Button
             variant="ghost"

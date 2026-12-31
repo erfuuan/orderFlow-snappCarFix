@@ -120,9 +120,9 @@ export function AuthLayout({
           <div dir={rtl ? "rtl" : "ltr"} className="w-full max-w-[588px] rounded-[24px] bg-white px-8 py-11 shadow-[0_18px_48px_rgba(17,24,39,0.06)] sm:px-11 sm:py-12">
             <div className="mb-8 flex flex-col items-center text-center">
               <Image
-                src="/snapp-carfix-logo.png"
+                src="/snapp-carfix-wordmark.png"
                 alt={tCommon("logoAlt")}
-                width={262}
+                width={172}
                 height={91}
                 className="mb-7 h-[91px] w-auto object-contain"
                 priority

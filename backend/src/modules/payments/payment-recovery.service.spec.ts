@@ -47,6 +47,7 @@ describe('PaymentRecoveryService', () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     vi.clearAllMocks();
+    scheduler.doesExist.mockReturnValue(false);
     payments.claimRecoverable.mockResolvedValue([]);
     payments.claimStalePending.mockResolvedValue([]);
     worker.reconcileClaimed.mockResolvedValue(undefined);
@@ -60,6 +61,12 @@ describe('PaymentRecoveryService', () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it('refuses a second recovery registration in the same process', () => {
+    scheduler.doesExist.mockReturnValue(true);
+    expect(() => recovery.onModuleInit()).toThrow(/already registered/);
+    expect(scheduler.addCronJob).not.toHaveBeenCalled();
+  });
 
   it('prevents overlapping recovery executions in the same process', async () => {
     let release!: () => void;

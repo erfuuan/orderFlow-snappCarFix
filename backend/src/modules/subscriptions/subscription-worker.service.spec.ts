@@ -109,6 +109,7 @@ describe('SubscriptionWorkerService', () => {
   it('falls back to PostgreSQL when Redis is unavailable and completes a claimed item', async () => {
     fulfillment.claimItem.mockResolvedValue({
       kind: 'claimed',
+      previousOrderStatus: 'PAID',
       claimed: {
         id: envelope.payload.orderItemId,
         orderId: envelope.payload.orderId,
@@ -149,6 +150,7 @@ describe('SubscriptionWorkerService', () => {
   it('schedules a business retry after a retryable claimed failure', async () => {
     fulfillment.claimItem.mockResolvedValue({
       kind: 'claimed',
+      previousOrderStatus: 'PAID',
       claimed: {
         id: envelope.payload.orderItemId,
         orderId: envelope.payload.orderId,
@@ -171,6 +173,7 @@ describe('SubscriptionWorkerService', () => {
   it('fails a claimed item after business attempts are exhausted', async () => {
     fulfillment.claimItem.mockResolvedValue({
       kind: 'claimed',
+      previousOrderStatus: 'PAID',
       claimed: {
         id: envelope.payload.orderItemId,
         orderId: envelope.payload.orderId,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
 import { PaymentStatus } from '../../database/generated/client.js';
@@ -10,6 +10,25 @@ import { PAYMENT_LOCK_KEY_PREFIX } from './payment.constants.js';
 import type { PaymentRequestedEnvelope } from './payment-message.js';
 import { PaymentProviderService, type PaymentResult } from './payment-provider.service.js';
 import { PaymentsService, sanitizePaymentReason, type ClaimedPayment } from './payments.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import {
+  SPAN_PAYMENT_CHARGE,
+  SPAN_PAYMENT_CLAIM,
+  SPAN_PAYMENT_FINALIZE,
+  SPAN_PAYMENT_INQUIRY,
+  SPAN_PAYMENT_PROCESS,
+  SPAN_PAYMENT_RECONCILE,
+} from '../../infrastructure/observe/tracing/tracing.constants.js';
+import {
+  recordBusinessOutcome,
+  setSpanAttributes,
+  setWorkerRole,
+  withSpan,
+} from '../../infrastructure/observe/tracing/tracing.service.js';
+
+function setSpanPaymentAttempt(attempt: number): void {
+  setSpanAttributes({ 'payment.attempt': attempt });
+}
 
 export type PaymentHandleResult =
   | { action: 'ack' }
@@ -28,6 +47,7 @@ export class PaymentWorkerService {
     private readonly provider: PaymentProviderService,
     private readonly redis: RedisService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readPaymentSettings(config);
   }
@@ -41,6 +61,23 @@ export class PaymentWorkerService {
   }
 
   async processRequested(envelope: PaymentRequestedEnvelope): Promise<PaymentHandleResult> {
+    return withSpan(SPAN_PAYMENT_PROCESS, async (span) => {
+      setWorkerRole('payment');
+      span.setAttributes({
+        'order.id': envelope.payload.orderId,
+        'payment.id': envelope.payload.paymentId,
+      });
+      const result = await this.processRequestedInner(envelope);
+      span.setAttribute('messaging.disposition', result.action);
+      if (result.action === 'retry' || result.action === 'dlq') {
+        span.setAttribute('payment.outcome', result.action);
+        if (result.action !== 'retry') recordBusinessOutcome(result.action);
+      }
+      return result;
+    });
+  }
+
+  private async processRequestedInner(envelope: PaymentRequestedEnvelope): Promise<PaymentHandleResult> {
     const started = Date.now();
     const { messageId, correlationId, payload } = envelope;
     const logBase = {
@@ -55,6 +92,8 @@ export class PaymentWorkerService {
 
     try {
       if (await this.payments.hasProcessedMessage(messageId)) {
+        this.metrics?.recordRabbitDuplicate('payment');
+        recordBusinessOutcome('duplicate', { 'payment.outcome': 'duplicate' });
         this.logger.log({ msg: 'Duplicate payment message detected', ...logBase });
         return { action: 'ack' };
       }
@@ -63,25 +102,36 @@ export class PaymentWorkerService {
       if (context === 'missing' || context === 'mismatch') {
         return { action: 'dlq', reason: 'Payment does not belong to the order in the message', errorCode: 'INVALID_RELATIONSHIP' };
       }
-      if (context.payment.status === PaymentStatus.SUCCEEDED || context.payment.status === PaymentStatus.FAILED) {
+      if (
+        context.payment.status === PaymentStatus.SUCCEEDED ||
+        context.payment.status === PaymentStatus.FAILED ||
+        context.payment.status === PaymentStatus.CANCELLED ||
+        context.order.status === 'CANCELLED'
+      ) {
         await this.payments.recordTerminalMessage(messageId);
+        recordBusinessOutcome('already_terminal', { 'payment.outcome': 'already_terminal' });
         this.logger.log({
-          msg: 'Terminal payment detected',
+          msg: context.order.status === 'CANCELLED' || context.payment.status === PaymentStatus.CANCELLED
+            ? 'Cancelled order payment message ignored'
+            : 'Terminal payment detected',
           ...logBase,
           paymentStatus: context.payment.status,
+          orderStatus: context.order.status,
         });
         return { action: 'ack' };
       }
 
       return await this.withPaymentLock(payload.paymentId, logBase, async () => {
-        const claim = await this.payments.claimForCharge({
-          paymentId: payload.paymentId,
-          orderId: payload.orderId,
-          messageId,
-          leaseDurationMs: this.settings.processingLeaseMs,
-          maxAttempts: this.settings.maxAttempts,
-          correlationId,
-        });
+        const claim = await withSpan(SPAN_PAYMENT_CLAIM, () =>
+          this.payments.claimForCharge({
+            paymentId: payload.paymentId,
+            orderId: payload.orderId,
+            messageId,
+            leaseDurationMs: this.settings.processingLeaseMs,
+            maxAttempts: this.settings.maxAttempts,
+            correlationId,
+          }),
+        );
 
         if (claim.kind === 'already-processed') return { action: 'ack' };
         if (claim.kind === 'missing' || claim.kind === 'mismatch') {
@@ -110,6 +160,7 @@ export class PaymentWorkerService {
           return { action: 'ack' };
         }
         if (claim.kind === 'processing') {
+          recordBusinessOutcome('ownership_conflict', { 'payment.outcome': 'ownership_conflict' });
           this.logger.warn({
             msg: 'Payment ownership conflict',
             ...logBase,
@@ -126,7 +177,14 @@ export class PaymentWorkerService {
           attempts: claim.claimed.attempts,
           paymentStatus: claim.claimed.status,
         });
-        return this.executeCharge(claim.claimed, envelope, started);
+        setSpanPaymentAttempt(claim.claimed.attempts);
+        this.metrics?.recordPaymentAttempt();
+        this.metrics?.incPaymentActive();
+        try {
+          return await this.executeCharge(claim.claimed, envelope, started);
+        } finally {
+          this.metrics?.decPaymentActive();
+        }
       });
     } catch (error) {
       this.logger.error({
@@ -141,6 +199,14 @@ export class PaymentWorkerService {
   }
 
   async processPendingRecovery(paymentId: string, orderId: string): Promise<void> {
+    return withSpan(SPAN_PAYMENT_PROCESS, async (span) => {
+      setWorkerRole('recovery');
+      span.setAttributes({ 'order.id': orderId, 'payment.id': paymentId, 'payment.outcome': 'recovery' });
+      await this.processPendingRecoveryInner(paymentId, orderId);
+    });
+  }
+
+  private async processPendingRecoveryInner(paymentId: string, orderId: string): Promise<void> {
     const started = Date.now();
     const claim = await this.payments.claimForCharge({
       paymentId,
@@ -150,20 +216,38 @@ export class PaymentWorkerService {
       correlationId: orderId,
     });
     if (claim.kind !== 'claimed') return;
-    const result = await this.invokeProvider(
-      () => this.provider.charge(claim.claimed.reference, claim.claimed.amount),
-      claim.claimed.amount,
-    );
-    await this.persistProviderResult({
-      claimed: claim.claimed,
-      result,
-      correlationId: orderId,
-      reconciliation: false,
-      started,
-    });
+    this.metrics?.recordPaymentAttempt();
+    this.metrics?.incPaymentActive();
+    try {
+      const result = await this.invokeProvider(
+        () => this.provider.charge(claim.claimed.reference, claim.claimed.amount),
+        claim.claimed.amount,
+      );
+      await this.persistProviderResult({
+        claimed: claim.claimed,
+        result,
+        correlationId: orderId,
+        reconciliation: false,
+        started,
+      });
+    } finally {
+      this.metrics?.decPaymentActive();
+    }
   }
 
   async reconcileClaimed(claimed: ClaimedPayment, correlationId: string): Promise<void> {
+    return withSpan(SPAN_PAYMENT_RECONCILE, async (span) => {
+      setWorkerRole('payment');
+      span.setAttributes({
+        'order.id': claimed.orderId,
+        'payment.id': claimed.id,
+        'payment.reconciliation_attempt': claimed.reconciliationAttempts,
+      });
+      await this.reconcileClaimedInner(claimed, correlationId);
+    });
+  }
+
+  private async reconcileClaimedInner(claimed: ClaimedPayment, correlationId: string): Promise<void> {
     const started = Date.now();
     this.logger.log({
       msg: 'Payment reconciliation started',
@@ -176,15 +260,22 @@ export class PaymentWorkerService {
       paymentStatus: claimed.status,
     });
 
-    const result = await this.invokeProvider(() => this.provider.getPaymentStatus(claimed.reference), claimed.amount);
-    await this.persistProviderResult({
-      claimed,
-      result,
-      correlationId,
-      messageId: undefined,
-      reconciliation: true,
-      started,
-    });
+    this.metrics?.incPaymentActive();
+    try {
+      const result = await withSpan(SPAN_PAYMENT_INQUIRY, () =>
+        this.invokeProvider(() => this.provider.getPaymentStatus(claimed.reference), claimed.amount),
+      );
+      await this.persistProviderResult({
+        claimed,
+        result,
+        correlationId,
+        messageId: undefined,
+        reconciliation: true,
+        started,
+      });
+    } finally {
+      this.metrics?.decPaymentActive();
+    }
   }
 
   private async executeCharge(
@@ -192,9 +283,8 @@ export class PaymentWorkerService {
     envelope: PaymentRequestedEnvelope,
     started: number,
   ): Promise<PaymentHandleResult> {
-    const result = await this.invokeProvider(
-      () => this.provider.charge(claimed.reference, claimed.amount),
-      claimed.amount,
+    const result = await withSpan(SPAN_PAYMENT_CHARGE, () =>
+      this.invokeProvider(() => this.provider.charge(claimed.reference, claimed.amount), claimed.amount),
     );
     const persisted = await this.persistProviderResult({
       claimed,
@@ -231,6 +321,37 @@ export class PaymentWorkerService {
       durationMs: Date.now() - started,
     };
 
+    const durationSeconds = Math.max(0, (Date.now() - started) / 1000);
+    return withSpan(SPAN_PAYMENT_FINALIZE, async (span) => {
+      span.setAttributes({
+        'order.id': claimed.orderId,
+        'payment.id': claimed.id,
+        'payment.attempt': claimed.attempts,
+        'payment.outcome': result.status.toLowerCase(),
+      });
+      if (reconciliation) span.setAttribute('payment.reconciliation_attempt', claimed.reconciliationAttempts);
+      const outcome = await this.persistProviderResultInner(input, durationSeconds, logBase);
+      if (outcome === 'ownership-lost') recordBusinessOutcome('ownership_lost', { 'payment.outcome': 'ownership_lost' });
+      else if (result.status === 'FAILED') recordBusinessOutcome('failed', { 'payment.outcome': 'failed' });
+      else if (result.status === 'TIMEOUT') recordBusinessOutcome('timeout', { 'payment.outcome': 'timeout' });
+      else recordBusinessOutcome(result.status.toLowerCase(), { 'payment.outcome': result.status.toLowerCase() });
+      return outcome;
+    });
+  }
+
+  private async persistProviderResultInner(
+    input: {
+      claimed: ClaimedPayment;
+      result: PaymentResult;
+      correlationId: string;
+      messageId?: string;
+      reconciliation: boolean;
+      started: number;
+    },
+    durationSeconds: number,
+    logBase: Record<string, unknown>,
+  ): Promise<'finalized' | 'ownership-lost' | 'already-terminal'> {
+    const { claimed, result, correlationId, messageId, reconciliation } = input;
     if (result.status === 'SUCCEEDED') {
       const outcome = await this.payments.finalizeSuccess({
         paymentId: claimed.id,
@@ -240,6 +361,7 @@ export class PaymentWorkerService {
         correlationId,
       });
       this.logOutcome(outcome, { msg: 'Payment succeeded', ...logBase, paymentStatus: 'SUCCEEDED' });
+      if (outcome === 'finalized') this.metrics?.recordPaymentDuration('succeeded', durationSeconds, reconciliation);
       return outcome;
     }
 
@@ -253,6 +375,7 @@ export class PaymentWorkerService {
         correlationId,
       });
       this.logOutcome(outcome, { msg: 'Payment failed', ...logBase, paymentStatus: 'FAILED' });
+      if (outcome === 'finalized') this.metrics?.recordPaymentDuration('failed', durationSeconds, reconciliation);
       return outcome;
     }
 
@@ -269,6 +392,7 @@ export class PaymentWorkerService {
         paymentStatus: 'TIMEOUT',
         errorCode: 'RECONCILIATION_EXHAUSTED',
       });
+      if (outcome === 'finalized') this.metrics?.recordPaymentDuration('exhausted', durationSeconds, true);
       return outcome;
     }
 
@@ -286,6 +410,7 @@ export class PaymentWorkerService {
       reconciliation,
     });
     this.logOutcome(outcome, { msg: 'Payment timeout persisted', ...logBase, paymentStatus: 'TIMEOUT' });
+    if (outcome === 'finalized') this.metrics?.recordPaymentDuration('timeout', durationSeconds, reconciliation);
     return outcome;
   }
 

@@ -27,9 +27,13 @@ export const envSchema = z
     POSTGRES_USER: z.string().min(1),
     POSTGRES_PASSWORD: z.string().min(1),
     POSTGRES_DB: z.string().min(1),
+    POSTGRES_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+    POSTGRES_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600_000).default(10_000),
+    POSTGRES_POOL_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(5000),
     REDIS_HOST: z.string().min(1),
     REDIS_PORT: z.coerce.number().int().min(1).max(65535),
     REDIS_PASSWORD: z.string().min(1),
+    REDIS_DB: z.coerce.number().int().min(0).max(15).default(0),
     ORDER_CREATE_RATE_LIMIT: z.coerce.number().int().min(1).max(10_000).default(30),
     ORDER_CREATE_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
     JWT_SECRET: z
@@ -39,6 +43,9 @@ export const envSchema = z
     JWT_EXPIRES_IN: z
       .string()
       .regex(/^\d+[smhd]$/, 'must be a duration such as 24h')
+      .refine((value) => jwtExpiresInMs(value) <= 7 * 24 * 60 * 60 * 1000, {
+        message: 'must be at most 7d',
+      })
       .default('24h'),
     AUTH_LOGIN_RATE_LIMIT: z.coerce.number().int().min(1).max(10_000).default(10),
     AUTH_SIGNUP_RATE_LIMIT: z.coerce.number().int().min(1).max(10_000).default(5),
@@ -95,6 +102,14 @@ export const envSchema = z
     FULFILLMENT_RECOVERY_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(10),
     FULFILLMENT_LOCK_TTL_MS: z.coerce.number().int().min(1).max(60_000).default(15_000),
     FULFILLMENT_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300_000).default(30_000),
+    PHYSICAL_RECOVERY_ENABLED: z
+      .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+      .default('false')
+      .transform((value) => value === true || value === 'true' || value === '1'),
+    FULFILLMENT_PENDING_RECOVERY_GRACE_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+    FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS: z.coerce.number().int().min(1).max(20).default(4),
+    MANUAL_RETRY_ADDITIONAL_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(3),
+    MANUAL_RETRY_MAX_TOTAL_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(12),
     OUTBOX_CRON_EXPRESSION: z
       .string()
       .min(1)
@@ -113,6 +128,31 @@ export const envSchema = z
     OBSERVE_APP_KEY: z.string().min(1).optional(),
     OBSERVE_APP_SECRET: z.string().min(1).optional(),
     OBSERVE_SERVICE_ID: z.string().min(1).default('orderflow'),
+    METRICS_ENABLED: z
+      .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+      .default('true')
+      .transform((value) => value === true || value === 'true' || value === '1'),
+    METRICS_HOST: z.string().min(1).default('127.0.0.1'),
+    METRICS_PORT: z.coerce.number().int().min(0).max(65535).optional(),
+    METRICS_SNAPSHOT_INTERVAL_MS: z.coerce.number().int().min(1000).max(300_000).default(15_000),
+    TRACING_ENABLED: z
+      .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+      .default('true')
+      .transform((value) => value === true || value === 'true' || value === '1'),
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().url().default('http://127.0.0.1:4318/v1/traces'),
+    OTEL_TRACES_SAMPLER: z
+      .enum(['parentbased_traceidratio', 'traceidratio', 'always_on', 'always_off', 'parentbased_always_on'])
+      .default('parentbased_traceidratio'),
+    OTEL_TRACES_SAMPLER_ARG: z.coerce.number().min(0).max(1).default(1),
+    OTEL_EXPORTER_OTLP_TIMEOUT: z.coerce.number().int().min(100).max(60_000).default(5000),
+    OTEL_BSP_MAX_QUEUE_SIZE: z.coerce.number().int().min(1).max(65_536).default(2048),
+    OTEL_BSP_MAX_EXPORT_BATCH_SIZE: z.coerce.number().int().min(1).max(65_536).default(512),
+    OTEL_BSP_SCHEDULE_DELAY: z.coerce.number().int().min(100).max(60_000).default(1000),
+    OTEL_BSP_EXPORT_TIMEOUT: z.coerce.number().int().min(100).max(60_000).default(5000),
+  })
+  .refine((env) => env.OTEL_BSP_MAX_EXPORT_BATCH_SIZE <= env.OTEL_BSP_MAX_QUEUE_SIZE, {
+    message: 'OTEL_BSP_MAX_EXPORT_BATCH_SIZE must be less than or equal to OTEL_BSP_MAX_QUEUE_SIZE',
+    path: ['OTEL_BSP_MAX_EXPORT_BATCH_SIZE'],
   })
   .refine((env) => Boolean(env.OBSERVE_APP_KEY) === Boolean(env.OBSERVE_APP_SECRET), {
     message: 'OBSERVE_APP_KEY and OBSERVE_APP_SECRET must both be set or both be empty',
@@ -170,9 +210,22 @@ export const envSchema = z
   .refine((env) => env.FULFILLMENT_RETRY_BASE_DELAY_MS <= env.FULFILLMENT_RETRY_MAX_DELAY_MS, {
     message: 'FULFILLMENT_RETRY_BASE_DELAY_MS must be less than or equal to FULFILLMENT_RETRY_MAX_DELAY_MS',
     path: ['FULFILLMENT_RETRY_BASE_DELAY_MS'],
+  })
+  .refine((env) => env.MANUAL_RETRY_ADDITIONAL_ATTEMPTS <= env.MANUAL_RETRY_MAX_TOTAL_ATTEMPTS, {
+    message: 'MANUAL_RETRY_ADDITIONAL_ATTEMPTS must be less than or equal to MANUAL_RETRY_MAX_TOTAL_ATTEMPTS',
+    path: ['MANUAL_RETRY_ADDITIONAL_ATTEMPTS'],
   });
 
 export type AppEnv = z.infer<typeof envSchema>;
+
+function jwtExpiresInMs(value: string): number {
+  const amount = Number(value.slice(0, -1));
+  const unit = value.slice(-1);
+  if (unit === 's') return amount * 1000;
+  if (unit === 'm') return amount * 60_000;
+  if (unit === 'h') return amount * 3_600_000;
+  return amount * 86_400_000;
+}
 
 export function validateEnv(config: Record<string, unknown>): AppEnv {
   // Empty values fall back to defaults, or fail validation when required.

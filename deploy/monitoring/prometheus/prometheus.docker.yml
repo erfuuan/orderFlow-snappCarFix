@@ -1,0 +1,50 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# Split Docker deployment. Selected when MONITORING_MODE=docker.
+# Each container binds metrics on 9100. Worker ports are not published to the host.
+# Default Compose services, including worker-physical. Each worker remains independently scalable.
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['rabbitmq:15692']
+
+  - job_name: rabbitmq-per-object
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: ['rabbitmq:15692']
+
+  - job_name: orderflow-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['backend:9100']
+        labels:
+          process: backend
+
+  - job_name: orderflow-workers
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['worker-payment:9100']
+        labels:
+          process: payment
+      - targets: ['worker-digital:9100']
+        labels:
+          process: digital
+      - targets: ['worker-subscription:9100']
+        labels:
+          process: subscription
+      - targets: ['worker-physical:9100']
+        labels:
+          process: physical
+      - targets: ['worker-outbox:9100']
+        labels:
+          process: outbox
+      - targets: ['worker-recovery:9100']
+        labels:
+          process: recovery

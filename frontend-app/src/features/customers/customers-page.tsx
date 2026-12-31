@@ -19,7 +19,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { createCustomer, listCustomers, updateCustomer } from "@/lib/api";
 import { getErrorMessage } from "@/lib/api-client";
-import { customerDisplayName, formatDateTime } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import type { Customer } from "@/lib/types";
 

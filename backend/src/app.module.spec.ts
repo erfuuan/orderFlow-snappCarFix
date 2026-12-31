@@ -28,6 +28,7 @@ async function loadModules(flag: string) {
   vi.resetModules();
   return {
     ...(await import('./app.module.js')),
+    ...(await import('./app.controller.js')),
     ...(await import('./modules/customers/customers.module.js')),
     ...(await import('./modules/customers/customers.controller.js')),
     ...(await import('./modules/customers/customers.service.js')),
@@ -40,6 +41,8 @@ async function loadModules(flag: string) {
     ...(await import('./modules/products/products.module.js')),
     ...(await import('./modules/products/products.controller.js')),
     ...(await import('./modules/products/products.service.js')),
+    ...(await import('./modules/seed-data/seed-data.module.js')),
+    ...(await import('./modules/seed-data/seed-data.service.js')),
     ...(await import('./modules/payments/payments.module.js')),
     ...(await import('./modules/payments/payments.controller.js')),
     ...(await import('./modules/payments/payments.service.js')),
@@ -63,6 +66,9 @@ async function loadModules(flag: string) {
     ...(await import('./modules/subscriptions/subscriptions.controller.js')),
     ...(await import('./modules/subscriptions/subscriptions.service.js')),
     ...(await import('./modules/subscriptions/subscription-consumer.js')),
+    ...(await import('./modules/physical/physical.module.js')),
+    ...(await import('./modules/physical/physical.service.js')),
+    ...(await import('./modules/physical/physical-consumer.js')),
     ...(await import('./modules/order-events/order-events.module.js')),
     ...(await import('./modules/order-events/order-events.controller.js')),
     ...(await import('./modules/order-events/order-events.service.js')),
@@ -99,10 +105,11 @@ describe('AppModule', () => {
     vi.unstubAllEnvs();
   });
 
-  const modes: [flag: string, backend: boolean, outbox: boolean, payment: boolean, recovery: boolean, digital: boolean, subscription: boolean][] = [
-    ['--all', true, true, true, true, true, true],
-    ['--backend', true, false, false, false, false, false],
-    ...Object.values(Worker).map((worker): [string, boolean, boolean, boolean, boolean, boolean, boolean] => [
+  const modes: [flag: string, backend: boolean, outbox: boolean, payment: boolean, recovery: boolean, digital: boolean, subscription: boolean, physical: boolean][] = [
+    ['--all', true, true, true, true, true, true, true],
+    ['--worker', false, true, true, true, true, true, true],
+    ['--backend', true, false, false, false, false, false, false],
+    ...Object.values(Worker).map((worker): [string, boolean, boolean, boolean, boolean, boolean, boolean, boolean] => [
       `--worker-${worker}`,
       false,
       worker === Worker.OUTBOX,
@@ -110,10 +117,11 @@ describe('AppModule', () => {
       worker === Worker.RECOVERY,
       worker === Worker.DIGITAL,
       worker === Worker.SUBSCRIPTION,
+      worker === Worker.PHYSICAL,
     ]),
   ];
 
-  it.each(modes)('registers the right providers for %s', async (flag, backend, outbox, payment, recovery, digital, subscription) => {
+  it.each(modes)('registers the right providers for %s', async (flag, backend, outbox, payment, recovery, digital, subscription, physical) => {
     const m = await loadModules(flag);
     moduleRef = await Test.createTestingModule({ imports: [m.AppModule.forRoot()] }).compile();
 
@@ -130,6 +138,8 @@ describe('AppModule', () => {
     expect(isRegistered(m.OutboxService)).toBe(true);
     expect(isRegistered(m.CustomersController)).toBe(backend);
     expect(isRegistered(m.ProductsController)).toBe(backend);
+    expect(isRegistered(m.SeedDataService)).toBe(true);
+    expect(isRegistered(m.AppController)).toBe(backend);
     expect(isRegistered(m.InventoriesController)).toBe(backend);
     expect(isRegistered(m.OrdersController)).toBe(backend);
     expect(isRegistered(m.DashboardController)).toBe(backend);
@@ -143,6 +153,8 @@ describe('AppModule', () => {
     expect(isRegistered(m.PaymentRecoveryService)).toBe(recovery);
     expect(isRegistered(m.DigitalConsumer)).toBe(digital);
     expect(isRegistered(m.SubscriptionConsumer)).toBe(subscription);
+    expect(isRegistered(m.PhysicalService)).toBe(true);
+    expect(isRegistered(m.PhysicalConsumer)).toBe(physical);
     expect(isRegistered(m.FulfillmentRecoveryService)).toBe(recovery);
     expect(isRegistered(m.FulfillmentService)).toBe(true);
     expect(isRegistered(m.OrderFinalizationService)).toBe(true);

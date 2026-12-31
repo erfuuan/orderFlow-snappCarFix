@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   OrderEventType,
   OrderItemStatus,
@@ -13,6 +13,7 @@ import { paginated, paginationArgs, type PaginatedResult } from '../../common/pa
 import { isPrismaUniqueViolation } from '../../common/prisma-errors.js';
 import { OutboxService } from '../../infrastructure/outbox/services/outbox.service.js';
 import { OrderEventsService } from '../order-events/order-events.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
 import {
   FULFILLMENT_EVENT_BY_PRODUCT_TYPE,
   OUTBOX_AGGREGATE_ORDER_ITEM,
@@ -81,6 +82,7 @@ type LockedPayment = {
   created_at: Date;
   updated_at: Date;
   lease_valid?: boolean;
+  retry_due?: boolean;
 };
 
 type LockedOrder = {
@@ -97,6 +99,7 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly outbox: OutboxService,
     private readonly orderEvents: OrderEventsService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {}
 
   async list(query: ListPaymentsQueryDto): Promise<PaginatedResult<PaymentListItemDto>> {
@@ -150,7 +153,7 @@ export class PaymentsService {
     maxAttempts: number;
     correlationId: string;
   }): Promise<ChargeClaimResult> {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx): Promise<ChargeClaimResult> => {
       if (input.messageId && (await this.hasProcessedMessageTx(tx, input.messageId))) {
         return { kind: 'already-processed' };
       }
@@ -160,7 +163,14 @@ export class PaymentsService {
       if (locked.payment.orderId !== input.orderId) return { kind: 'mismatch' };
 
       const context = { payment: locked.payment, order: locked.order };
-      if (locked.payment.status === PaymentStatus.SUCCEEDED || locked.payment.status === PaymentStatus.FAILED) {
+      if (
+        locked.payment.status === PaymentStatus.SUCCEEDED ||
+        locked.payment.status === PaymentStatus.FAILED ||
+        locked.payment.status === PaymentStatus.CANCELLED
+      ) {
+        return { kind: 'terminal', context };
+      }
+      if (locked.order.status === OrderStatus.CANCELLED) {
         return { kind: 'terminal', context };
       }
       if (locked.payment.status === PaymentStatus.TIMEOUT) return { kind: 'timeout', context };
@@ -171,7 +181,7 @@ export class PaymentsService {
           leaseValid: locked.leaseValid,
         };
       }
-      if (locked.order.status === OrderStatus.CANCELLED || locked.order.status === OrderStatus.FAILED) {
+      if (locked.order.status === OrderStatus.FAILED) {
         return { kind: 'ineligible', context, reason: `Order is ${locked.order.status}` };
       }
       if (locked.order.status !== OrderStatus.PENDING && locked.order.status !== OrderStatus.PAYMENT_PROCESSING) {
@@ -243,6 +253,10 @@ export class PaymentsService {
         previousOrderStatus: locked.order.status,
       };
     });
+    if (result.kind === 'claimed' && result.previousOrderStatus === OrderStatus.PENDING) {
+      this.metrics?.recordOrderTransition('PENDING', 'PAYMENT_PROCESSING');
+    }
+    return result;
   }
 
   async claimRecoverable(
@@ -251,53 +265,90 @@ export class PaymentsService {
     reconciliationMaxAttempts: number,
   ): Promise<ClaimedPayment[]> {
     if (limit <= 0) return [];
-    const rows = await this.prisma.$transaction((tx) =>
-      tx.$queryRaw<LockedPayment[]>`
-        WITH candidates AS (
-          SELECT id
-          FROM payments
-          WHERE (
-              status = 'PROCESSING'::payment_status
-              AND processing_expires_at <= NOW()
-            )
-            OR (
-              status = 'TIMEOUT'::payment_status
-              AND next_retry_at IS NOT NULL
-              AND next_retry_at <= NOW()
-              AND reconciliation_attempts < ${reconciliationMaxAttempts}
-            )
-          ORDER BY COALESCE(processing_expires_at, next_retry_at) ASC, id ASC
-          LIMIT ${limit}
-          FOR UPDATE SKIP LOCKED
+    const candidates = await this.prisma.$queryRaw<Array<{ id: string; order_id: string }>>`
+      SELECT payment.id, payment.order_id
+      FROM payments AS payment
+      INNER JOIN orders AS parent ON parent.id = payment.order_id
+      WHERE parent.status <> 'CANCELLED'::order_status
+        AND payment.status <> 'CANCELLED'::payment_status
+        AND (
+          (
+            payment.status = 'PROCESSING'::payment_status
+            AND payment.processing_expires_at <= NOW()
+          )
+          OR (
+            payment.status = 'TIMEOUT'::payment_status
+            AND payment.next_retry_at IS NOT NULL
+            AND payment.next_retry_at <= NOW()
+            AND payment.reconciliation_attempts < ${reconciliationMaxAttempts}
+          )
         )
-        UPDATE payments AS payment
-        SET
-          status = 'PROCESSING'::payment_status,
-          processing_token = gen_random_uuid(),
-          processing_expires_at = NOW() + (${leaseDurationMs} * INTERVAL '1 millisecond'),
-          next_retry_at = NULL,
-          reconciliation_attempts = payment.reconciliation_attempts + 1,
-          updated_at = NOW()
-        FROM candidates
-        WHERE payment.id = candidates.id
-        RETURNING
-          payment.id,
-          payment.order_id,
-          payment.amount,
-          payment.status,
-          payment.reference,
-          payment.attempts,
-          payment.reconciliation_attempts,
-          payment.failure_reason,
-          payment.paid_at,
-          payment.processing_token,
-          payment.processing_expires_at,
-          payment.next_retry_at,
-          payment.created_at,
-          payment.updated_at
-      `,
-    );
-    return rows.filter((row) => row.processing_token && row.processing_expires_at).map((row) => this.toClaimed(row));
+      ORDER BY COALESCE(payment.processing_expires_at, payment.next_retry_at) ASC, payment.id ASC
+      LIMIT ${limit}
+    `;
+
+    const claimed: ClaimedPayment[] = [];
+    for (const candidate of candidates) {
+      const row = await this.prisma.$transaction(async (tx) => {
+        const locked = await this.lockOrderAndPayment(tx, candidate.order_id, candidate.id);
+        if (!locked) return null;
+        if (locked.order.status === OrderStatus.CANCELLED) return null;
+        if (locked.payment.status === PaymentStatus.CANCELLED) return null;
+        const recoverableProcessing =
+          locked.payment.status === PaymentStatus.PROCESSING &&
+          locked.payment.processingExpiresAt !== null &&
+          !locked.leaseValid;
+        const recoverableTimeout =
+          locked.payment.status === PaymentStatus.TIMEOUT &&
+          locked.retryDue &&
+          locked.payment.reconciliationAttempts < reconciliationMaxAttempts;
+        if (!recoverableProcessing && !recoverableTimeout) return null;
+
+        const rows = await tx.$queryRaw<LockedPayment[]>`
+          UPDATE payments
+          SET
+            status = 'PROCESSING'::payment_status,
+            processing_token = gen_random_uuid(),
+            processing_expires_at = NOW() + (${leaseDurationMs} * INTERVAL '1 millisecond'),
+            next_retry_at = NULL,
+            reconciliation_attempts = reconciliation_attempts + 1,
+            updated_at = NOW()
+          WHERE id = ${candidate.id}::uuid
+            AND (
+              (
+                status = 'PROCESSING'::payment_status
+                AND processing_expires_at <= NOW()
+              )
+              OR (
+                status = 'TIMEOUT'::payment_status
+                AND next_retry_at IS NOT NULL
+                AND next_retry_at <= NOW()
+                AND reconciliation_attempts < ${reconciliationMaxAttempts}
+              )
+            )
+          RETURNING
+            id,
+            order_id,
+            amount,
+            status,
+            reference,
+            attempts,
+            reconciliation_attempts,
+            failure_reason,
+            paid_at,
+            processing_token,
+            processing_expires_at,
+            next_retry_at,
+            created_at,
+            updated_at
+        `;
+        return rows[0] ?? null;
+      });
+      if (row?.processing_token && row.processing_expires_at) {
+        claimed.push(this.toClaimed(row));
+      }
+    }
+    return claimed;
   }
 
   async finalizeSuccess(input: {
@@ -306,13 +357,15 @@ export class PaymentsService {
     processingToken: string;
     messageId?: string;
     correlationId: string;
-  }): Promise<FinalizeResult> {
+  }  ): Promise<FinalizeResult> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const outcome = await this.prisma.$transaction(async (tx) => {
         const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
         if (!locked) return 'ownership-lost';
         if (locked.payment.status === PaymentStatus.SUCCEEDED) return 'already-terminal';
         if (locked.payment.status === PaymentStatus.FAILED) return 'already-terminal';
+        if (locked.payment.status === PaymentStatus.CANCELLED) return 'already-terminal';
+        if (locked.order.status === OrderStatus.CANCELLED) return 'already-terminal';
 
         const updated = await tx.$executeRaw`
           UPDATE payments
@@ -383,6 +436,11 @@ export class PaymentsService {
         if (input.messageId) await this.insertProcessedMessage(tx, input.messageId);
         return 'finalized';
       });
+      if (outcome === 'finalized') {
+        this.metrics?.recordPaymentCommit('succeeded', false);
+        this.metrics?.recordOrderTransition('PAYMENT_PROCESSING', 'PAID');
+      }
+      return outcome;
     } catch (error) {
       if (input.messageId && isPrismaUniqueViolation(error)) {
         return this.classifyFinalizeConflict(input.paymentId);
@@ -401,10 +459,15 @@ export class PaymentsService {
   }): Promise<FinalizeResult> {
     const reason = sanitizePaymentReason(input.reason);
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const outcome = await this.prisma.$transaction(async (tx) => {
         const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
         if (!locked) return 'ownership-lost';
-        if (locked.payment.status === PaymentStatus.SUCCEEDED || locked.payment.status === PaymentStatus.FAILED) {
+        if (
+          locked.payment.status === PaymentStatus.SUCCEEDED ||
+          locked.payment.status === PaymentStatus.FAILED ||
+          locked.payment.status === PaymentStatus.CANCELLED ||
+          locked.order.status === OrderStatus.CANCELLED
+        ) {
           return 'already-terminal';
         }
 
@@ -464,6 +527,15 @@ export class PaymentsService {
         if (input.messageId) await this.insertProcessedMessage(tx, input.messageId);
         return 'finalized';
       });
+      if (outcome === 'finalized') {
+        const order = await this.prisma.order.findUnique({
+          where: { id: input.orderId },
+          select: { createdAt: true, status: true },
+        });
+        this.metrics?.recordPaymentCommit('failed', false);
+        if (order) this.metrics?.recordOrderTransition('PAYMENT_PROCESSING', order.status, order.createdAt);
+      }
+      return outcome;
     } catch (error) {
       if (input.messageId && isPrismaUniqueViolation(error)) {
         return this.classifyFinalizeConflict(input.paymentId);
@@ -480,10 +552,15 @@ export class PaymentsService {
     correlationId: string;
     reconciliation: boolean;
   }): Promise<FinalizeResult> {
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
       if (!locked) return 'ownership-lost';
-      if (locked.payment.status === PaymentStatus.SUCCEEDED || locked.payment.status === PaymentStatus.FAILED) {
+      if (
+        locked.payment.status === PaymentStatus.SUCCEEDED ||
+        locked.payment.status === PaymentStatus.FAILED ||
+        locked.payment.status === PaymentStatus.CANCELLED ||
+        locked.order.status === OrderStatus.CANCELLED
+      ) {
         return 'already-terminal';
       }
 
@@ -519,6 +596,10 @@ export class PaymentsService {
       );
       return 'finalized';
     });
+    if (outcome === 'finalized') {
+      this.metrics?.recordPaymentCommit('timeout', input.reconciliation);
+    }
+    return outcome;
   }
 
   async exhaustReconciliation(input: {
@@ -528,7 +609,7 @@ export class PaymentsService {
     correlationId: string;
   }): Promise<FinalizeResult> {
     const reason = 'payment reconciliation exhausted; outcome remains unknown';
-    return this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
       if (!locked) return 'ownership-lost';
       const updated = await tx.$executeRaw`
@@ -556,6 +637,10 @@ export class PaymentsService {
       });
       return 'finalized';
     });
+    if (outcome === 'finalized') {
+      this.metrics?.recordPaymentCommit('exhausted', true);
+    }
+    return outcome;
   }
 
   async recordTerminalMessage(messageId: string): Promise<void> {
@@ -575,11 +660,13 @@ export class PaymentsService {
   async claimStalePending(limit: number, minAgeMs: number): Promise<Array<{ paymentId: string; orderId: string }>> {
     if (limit <= 0) return [];
     return this.prisma.$queryRaw<Array<{ paymentId: string; orderId: string }>>`
-      SELECT id AS "paymentId", order_id AS "orderId"
-      FROM payments
-      WHERE status = 'PENDING'::payment_status
-        AND created_at <= NOW() - (${minAgeMs} * INTERVAL '1 millisecond')
-      ORDER BY created_at ASC, id ASC
+      SELECT payment.id AS "paymentId", payment.order_id AS "orderId"
+      FROM payments AS payment
+      INNER JOIN orders AS parent ON parent.id = payment.order_id
+      WHERE payment.status = 'PENDING'::payment_status
+        AND parent.status = 'PENDING'::order_status
+        AND payment.created_at <= NOW() - (${minAgeMs} * INTERVAL '1 millisecond')
+      ORDER BY payment.created_at ASC, payment.id ASC
       LIMIT ${limit}
     `;
   }
@@ -597,7 +684,7 @@ export class PaymentsService {
     tx: Prisma.TransactionClient,
     orderId: string,
     paymentId: string,
-  ): Promise<(PaymentContext & { leaseValid: boolean }) | null> {
+  ): Promise<(PaymentContext & { leaseValid: boolean; retryDue: boolean }) | null> {
     const orders = await tx.$queryRaw<LockedOrder[]>`
       SELECT id, status, failure_reason
       FROM orders
@@ -609,7 +696,8 @@ export class PaymentsService {
         id, order_id, amount, status, reference, attempts, reconciliation_attempts,
         failure_reason, paid_at, processing_token, processing_expires_at, next_retry_at,
         created_at, updated_at,
-        (processing_expires_at IS NOT NULL AND processing_expires_at > NOW()) AS lease_valid
+        (processing_expires_at IS NOT NULL AND processing_expires_at > NOW()) AS lease_valid,
+        (next_retry_at IS NOT NULL AND next_retry_at <= NOW()) AS retry_due
       FROM payments
       WHERE id = ${paymentId}::uuid
       FOR UPDATE
@@ -621,11 +709,17 @@ export class PaymentsService {
       order: { id: order.id, status: order.status, failureReason: order.failure_reason },
       payment: this.fromLocked(payment),
       leaseValid: Boolean(payment.lease_valid),
+      retryDue: Boolean(payment.retry_due),
     };
   }
 
   private classifyUnclaimed(context: PaymentContext & { leaseValid: boolean }): ChargeClaimResult {
-    if (context.payment.status === PaymentStatus.SUCCEEDED || context.payment.status === PaymentStatus.FAILED) {
+    if (
+      context.payment.status === PaymentStatus.SUCCEEDED ||
+      context.payment.status === PaymentStatus.FAILED ||
+      context.payment.status === PaymentStatus.CANCELLED ||
+      context.order.status === OrderStatus.CANCELLED
+    ) {
       return { kind: 'terminal', context };
     }
     if (context.payment.status === PaymentStatus.TIMEOUT) return { kind: 'timeout', context };
@@ -644,7 +738,11 @@ export class PaymentsService {
       where: { id: paymentId },
       select: { status: true },
     });
-    if (payment?.status === PaymentStatus.SUCCEEDED || payment?.status === PaymentStatus.FAILED) {
+    if (
+      payment?.status === PaymentStatus.SUCCEEDED ||
+      payment?.status === PaymentStatus.FAILED ||
+      payment?.status === PaymentStatus.CANCELLED
+    ) {
       return 'already-terminal';
     }
     return 'ownership-lost';

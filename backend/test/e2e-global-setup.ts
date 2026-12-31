@@ -64,6 +64,7 @@ export default async function setup(): Promise<void> {
 
   await ensureTestDatabase(env);
   process.env.POSTGRES_DB = TEST_DB;
+  process.env.REDIS_DB = '1';
   execFileSync('npx', ['prisma', 'migrate', 'deploy'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     env: process.env,

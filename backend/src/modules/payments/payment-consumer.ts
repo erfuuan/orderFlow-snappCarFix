@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Channel, ConsumeMessage } from 'amqplib';
 import { describeError } from '../../common/describe-error.js';
@@ -28,6 +28,8 @@ import {
   readRetryCount,
   validatePaymentEnvelope,
 } from './payment-message.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import { recordMessagingDisposition } from '../../infrastructure/observe/tracing/tracing.service.js';
 import { PaymentWorkerService } from './payment-worker.service.js';
 
 @Injectable()
@@ -42,6 +44,7 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
     private readonly producer: RabbitmqProducer,
     private readonly worker: PaymentWorkerService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readPaymentSettings(config);
     this.fulfillmentRetryDelayMs = config.getOrThrow<number>('fulfillment.transportRetryDelayMs');
@@ -80,6 +83,8 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
     try {
       if (this.stopping || !this.worker.isAcceptingWork()) {
         channel.nack(message, false, true);
+        this.metrics?.recordRabbitDisposition('payment', 'requeue');
+        recordMessagingDisposition('requeue');
         return;
       }
 
@@ -118,6 +123,8 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
       const result = await this.worker.processRequested(envelope);
       if (result.action === 'ack') {
         channel.ack(message);
+        this.metrics?.recordRabbitDisposition('payment', 'ack');
+        recordMessagingDisposition('ack');
         return;
       }
       if (result.action === 'dlq') {
@@ -170,6 +177,8 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
         },
       });
       channel.ack(message);
+      this.metrics?.recordRabbitDisposition('payment', 'retry');
+      recordMessagingDisposition('retry');
       this.logger.warn({
         msg: 'Payment retry scheduled',
         context: PaymentConsumer.name,
@@ -188,7 +197,7 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
         errorCode: 'RETRY_PUBLISH_FAILED',
         err: describeError(error),
       });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.retryDelayMs);
+      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.retryDelayMs, 'payment');
     }
   }
 
@@ -220,6 +229,8 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
         },
       });
       channel.ack(message);
+      this.metrics?.recordRabbitDisposition('payment', 'dlq');
+      recordMessagingDisposition('dlq');
       this.logger.error({
         msg: 'Payment message dead-lettered',
         context: PaymentConsumer.name,
@@ -239,7 +250,7 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
         errorCode: 'DLQ_PUBLISH_FAILED',
         err: describeError(publishError),
       });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.retryDelayMs);
+      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.retryDelayMs, 'payment');
     }
   }
 }

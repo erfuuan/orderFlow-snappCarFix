@@ -4,6 +4,7 @@ import type {
   CreateOrderInput,
   CreateProductInput,
   Customer,
+  RetryOrderResponse,
   DashboardOverview,
   DashboardOverviewParams,
   DigitalEntitlement,
@@ -72,8 +73,8 @@ function seed(): PreviewState {
   ];
 
   const inventories: Inventory[] = [
-    { id: "33333333-3333-4333-8333-333333333331", productId: products[2].id, productName: products[2].name, availableQuantity: 18, reservedQuantity: 2, updatedAt: nowIso(-20) },
-    { id: "33333333-3333-4333-8333-333333333332", productId: products[3].id, productName: products[3].name, availableQuantity: 4, reservedQuantity: 0, updatedAt: nowIso(-15) },
+    { id: "33333333-3333-4333-8333-333333333331", productId: products[2].id, productName: products[2].name, availableQuantity: 18, reservedQuantity: 2, createdAt: nowIso(-4800), updatedAt: nowIso(-20) },
+    { id: "33333333-3333-4333-8333-333333333332", productId: products[3].id, productName: products[3].name, availableQuantity: 4, reservedQuantity: 0, createdAt: nowIso(-4700), updatedAt: nowIso(-15) },
   ];
 
   const state: PreviewState = {
@@ -602,6 +603,7 @@ export const previewApi = {
           productName: product.name,
           availableQuantity: product.availableQuantity ?? 0,
           reservedQuantity: 0,
+          createdAt: nowIso(),
           updatedAt: nowIso(),
         });
       }
@@ -625,6 +627,23 @@ export const previewApi = {
   },
   listInventories(params: ListParams = {}) {
     return withState((state) => paginate(state.inventories.filter((item) => matchesSearch(item.productName, params.search)), params));
+  },
+  getInventory(id: string) {
+    return withState((state) => {
+      const inventory = state.inventories.find((entry) => entry.id === id);
+      if (!inventory) throw new Error("Inventory not found");
+      const product = state.products.find((entry) => entry.id === inventory.productId);
+      return {
+        ...inventory,
+        createdAt: inventory.createdAt ?? inventory.updatedAt,
+        product: {
+          id: inventory.productId,
+          name: product?.name ?? inventory.productName,
+          type: product?.type ?? "PHYSICAL",
+        },
+        reservations: state.reservations.filter((item) => item.inventoryId === id),
+      };
+    });
   },
   listReservations(inventoryId: string) {
     return withState((state) => state.reservations.filter((item) => item.inventoryId === inventoryId));
@@ -676,47 +695,90 @@ export const previewApi = {
       return structuredClone(order);
     });
   },
-  retryOrder(orderId: string) {
+  retryOrder(orderId: string): RetryOrderResponse {
     return withState((state) => {
       const order = state.orders.find((entry) => entry.id === orderId);
       if (!order) throw new Error("Order not found");
-      if (!["FAILED", "PARTIALLY_FAILED"].includes(order.status)) throw new Error("This order cannot be retried");
+      if (order.payment?.status !== "SUCCEEDED") throw new Error("This order cannot be retried");
+      if (["CANCELLED", "COMPLETED"].includes(order.status)) throw new Error("This order cannot be retried");
+      const scheduledItemIds: string[] = [];
+      for (const item of order.items) {
+        if (item.status !== "FAILED") continue;
+        item.status = "PENDING";
+        item.maxAttempts = Math.min(Math.max(item.maxAttempts, item.attempts + 3), 12);
+        item.nextRetryAt = null;
+        item.failureReason = null;
+        item.completedAt = null;
+        scheduledItemIds.push(item.id);
+        addEvent(state, {
+          orderId: order.id,
+          orderItemId: item.id,
+          eventType: "RETRY_SCHEDULED",
+          previousStatus: "FAILED",
+          newStatus: "PENDING",
+          metadata: { trigger: "MANUAL", preview: true, attempts: item.attempts, newMaxAttempts: item.maxAttempts },
+          createdAt: nowIso(),
+        });
+      }
+      if (scheduledItemIds.length === 0) throw new Error("No eligible failed items exist");
       order.status = "PROCESSING";
       order.failureReason = null;
       order.completedAt = null;
       order.updatedAt = nowIso();
-      for (const item of order.items) {
-        if (item.status === "FAILED") {
-          item.status = "RETRY_PENDING";
-          item.nextRetryAt = nowIso();
-          item.failureReason = null;
-        }
-      }
-      return structuredClone(order);
+      return {
+        orderId: order.id,
+        status: order.status,
+        scheduledCount: scheduledItemIds.length,
+        scheduledItemIds,
+        skippedItems: [],
+      };
     });
   },
-  retryItem(orderId: string, itemId: string) {
+  retryItem(orderId: string, itemId: string): RetryOrderResponse {
     return withState((state) => {
       const order = state.orders.find((entry) => entry.id === orderId);
       const item = order?.items.find((entry) => entry.id === itemId);
       if (!order || !item) throw new Error("Item not found");
-      if (item.status !== "FAILED") throw new Error("This item cannot be retried");
-      item.status = "RETRY_PENDING";
-      item.nextRetryAt = nowIso();
+      if (item.status !== "FAILED" || order.payment?.status !== "SUCCEEDED") throw new Error("This item cannot be retried");
+      item.status = "PENDING";
+      item.maxAttempts = Math.min(Math.max(item.maxAttempts, item.attempts + 3), 12);
+      item.nextRetryAt = null;
       item.failureReason = null;
+      item.completedAt = null;
       order.status = "PROCESSING";
       order.completedAt = null;
+      order.failureReason = null;
       order.updatedAt = nowIso();
-      return structuredClone(order);
+      addEvent(state, {
+        orderId: order.id,
+        orderItemId: item.id,
+        eventType: "RETRY_SCHEDULED",
+        previousStatus: "FAILED",
+        newStatus: "PENDING",
+        metadata: { trigger: "MANUAL", preview: true, attempts: item.attempts, newMaxAttempts: item.maxAttempts },
+        createdAt: nowIso(),
+      });
+      return {
+        orderId: order.id,
+        status: order.status,
+        scheduledCount: 1,
+        scheduledItemIds: [item.id],
+        skippedItems: [],
+      };
     });
   },
   cancelOrder(orderId: string) {
     return withState((state) => {
       const order = state.orders.find((entry) => entry.id === orderId);
       if (!order) throw new Error("Order not found");
-      if (!["PENDING", "PAYMENT_PROCESSING"].includes(order.status)) throw new Error("This order cannot be cancelled");
+      if (order.status === "CANCELLED") return structuredClone(order);
+      if (order.status !== "PENDING" || order.paymentStatus !== "PENDING" || (order.payment && order.payment.attempts !== 0)) {
+        throw new Error("This order cannot be cancelled");
+      }
       order.status = "CANCELLED";
+      order.paymentStatus = "CANCELLED";
       order.updatedAt = nowIso();
+      if (order.payment) order.payment.status = "CANCELLED";
       for (const item of order.items) item.status = "CANCELLED";
       addEvent(state, { orderId, orderItemId: null, eventType: "ORDER_CANCELLED", previousStatus: "PENDING", newStatus: "CANCELLED", metadata: { preview: true }, createdAt: nowIso() });
       return structuredClone(order);
@@ -726,7 +788,18 @@ export const previewApi = {
     return withState((state) => paginate(state.payments.filter((item) => !params.status || item.status === params.status), params));
   },
   listShipments(params: ListParams = {}) {
-    return withState((state) => paginate(state.shipments.filter((item) => !params.status || item.status === params.status), params));
+    return withState((state) =>
+      paginate(
+        state.shipments.filter(
+          (item) =>
+            (!params.status || item.status === params.status) &&
+            (!params.orderId || item.orderId === params.orderId) &&
+            (!params.orderItemId || item.orderItemId === params.orderItemId) &&
+            (!params.trackingCode || item.trackingCode === params.trackingCode),
+        ),
+        params,
+      ),
+    );
   },
   listSubscriptions(params: ListParams = {}) {
     return withState((state) => paginate(state.subscriptions.filter((item) => matchesSearch(`${item.customerName} ${item.productName}`, params.search)), params));

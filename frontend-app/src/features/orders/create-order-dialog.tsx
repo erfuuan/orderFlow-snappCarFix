@@ -34,7 +34,7 @@ const MAX_ITEM_QUANTITY = 99;
 
 type PendingIdempotency = { key: string; fingerprint: string; body?: FormValues };
 
-export function orderFingerprint(input: FormValues): string {
+function orderFingerprint(input: FormValues): string {
   return JSON.stringify({
     customerId: input.customerId,
     items: [...input.items]

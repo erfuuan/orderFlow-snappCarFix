@@ -21,7 +21,9 @@ import { InventoriesModule } from './modules/inventories/inventories.module.js';
 import { OrderEventsModule } from './modules/order-events/order-events.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
+import { PhysicalModule } from './modules/physical/physical.module.js';
 import { ProductsModule } from './modules/products/products.module.js';
+import { SeedDataService } from './modules/seed-data/seed-data.service.js';
 import { ShipmentsModule } from './modules/shipments/shipments.module.js';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module.js';
 
@@ -47,10 +49,11 @@ import { SubscriptionsModule } from './modules/subscriptions/subscriptions.modul
     FulfillmentModule,
     DigitalModule,
     SubscriptionsModule,
+    PhysicalModule,
     OrderEventsModule,
     PaymentsModule,
   ],
-  providers: [AppService],
+  providers: [AppService, SeedDataService],
 })
 export class AppModule {
   /** Adds the parts of the application that belong to the current process mode. */

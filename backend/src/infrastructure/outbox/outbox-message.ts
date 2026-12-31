@@ -6,6 +6,7 @@ import {
   OUTBOX_EVENT_SUBSCRIPTION_FULFILLMENT_REQUESTED,
   OUTBOX_MESSAGE_VERSION,
 } from './outbox.constants.js';
+import { stripTraceContextFromPayload } from '../observe/tracing/trace-context.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -108,13 +109,14 @@ function isFulfillmentEvent(eventType: string): boolean {
 export function buildOutboxEnvelope(event: OutboxPublishEvent): OutboxMessageEnvelope {
   routingKeyForEventType(event.eventType);
 
+  const rawPayload = stripTraceContextFromPayload(event.payload);
   const payload =
     event.eventType === OUTBOX_EVENT_PAYMENT_REQUESTED
-      ? validatePaymentRequestedPayload(event.payload)
+      ? validatePaymentRequestedPayload(rawPayload)
       : isFulfillmentEvent(event.eventType)
-        ? validateFulfillmentRequestedPayload(event.payload)
-        : isRecord(event.payload)
-          ? event.payload
+        ? validateFulfillmentRequestedPayload(rawPayload)
+        : isRecord(rawPayload)
+          ? rawPayload
           : null;
   if (!payload) {
     throw new PermanentOutboxError('Outbox payload must be a JSON object', 'INVALID_PAYLOAD');

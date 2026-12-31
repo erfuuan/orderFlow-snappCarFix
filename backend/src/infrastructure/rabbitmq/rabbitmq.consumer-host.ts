@@ -1,9 +1,14 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Channel, ChannelModel, ConsumeMessage, Options } from 'amqplib';
 import { describeError } from '../../common/describe-error.js';
+import { monotonicSeconds } from '../observe/metrics/metrics.constants.js';
+import { MetricsService } from '../observe/metrics/metrics.service.js';
 import { RabbitmqProducer } from './rabbitmq.producer.js';
 import { RabbitmqService } from './rabbitmq.service.js';
+import { SpanKind } from '@opentelemetry/api';
+import { extractContextFromHeaders } from '../observe/tracing/trace-context.js';
+import { recordMessagingDisposition, setWorkerRole, withContext, withSpan } from '../observe/tracing/tracing.service.js';
 
 export type ConsumerDefinition = {
   queue: string;
@@ -39,6 +44,7 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
     rabbitmq: RabbitmqService,
     private readonly producer: RabbitmqProducer,
     private readonly config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     rabbitmq.onConnect(async (connection) => {
       this.started = true;
@@ -52,6 +58,9 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
     if (this.started) {
       throw new Error(`Consumer for "${definition.queue}" must be registered before the application bootstraps`);
     }
+    if (this.definitions.some((item) => item.queue === definition.queue)) {
+      throw new Error(`Consumer for "${definition.queue}" is already registered`);
+    }
     this.definitions.push(definition);
   }
 
@@ -59,15 +68,29 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
    * Leaves the original delivery unacked, waits a bounded delay, then requeues it.
    * The delay avoids a hot requeue loop when retry or DLQ publication fails.
    */
-  async requeueAfterFailedTransfer(channel: Channel, message: ConsumeMessage, delayMs: number): Promise<void> {
+  async requeueAfterFailedTransfer(channel: Channel, message: ConsumeMessage, delayMs: number, worker = 'unknown'): Promise<void> {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, delayMs);
     });
     try {
       channel.nack(message, false, true);
+      this.metrics?.recordRabbitDisposition(worker, 'requeue');
+      recordMessagingDisposition('requeue');
     } catch {
       // The channel is closed; the broker redelivers the unsettled message.
     }
+  }
+
+  ack(channel: Channel, message: ConsumeMessage, worker: string, disposition: string = 'ack'): void {
+    channel.ack(message);
+    this.metrics?.recordRabbitDisposition(worker, disposition);
+    recordMessagingDisposition(disposition);
+  }
+
+  nack(channel: Channel, message: ConsumeMessage, worker: string, requeue: boolean): void {
+    channel.nack(message, false, requeue);
+    this.metrics?.recordRabbitDisposition(worker, requeue ? 'requeue' : 'nack');
+    recordMessagingDisposition(requeue ? 'requeue' : 'nack');
   }
 
   private async waitForPublisher(): Promise<void> {
@@ -146,15 +169,37 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
   }
 
   private async deliver(definition: ConsumerDefinition, message: ConsumeMessage, channel: Channel): Promise<void> {
+    const worker = workerFromQueue(definition.queue);
+    const started = monotonicSeconds();
+    this.metrics?.recordRabbitReceived(worker);
+    const extracted = extractContextFromHeaders(message.properties?.headers);
     try {
-      await definition.handler(message, channel);
+      await withContext(extracted, () =>
+        withSpan(
+          `rabbitmq.consume ${definition.queue}`,
+          async (span) => {
+            span.setAttributes({
+              'messaging.system': 'rabbitmq',
+              'messaging.destination': definition.queue,
+              'messaging.operation': 'process',
+            });
+            setWorkerRole(worker);
+            await definition.handler(message, channel);
+          },
+          { kind: SpanKind.CONSUMER },
+        ),
+      );
     } catch (error) {
       this.logger.error(`Handler failed for "${definition.queue}": ${describeError(error)}`);
       try {
         channel.nack(message, false, false);
+        this.metrics?.recordRabbitDisposition(worker, 'nack');
+        recordMessagingDisposition('nack');
       } catch {
         // The channel is closed or the message was already settled; the broker redelivers unsettled messages.
       }
+    } finally {
+      this.metrics?.recordRabbitDuration(worker, Math.max(0, monotonicSeconds() - started));
     }
   }
 
@@ -179,4 +224,12 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
       clearTimeout(timer);
     }
   }
+}
+
+function workerFromQueue(queue: string): string {
+  if (queue.includes('payment')) return 'payment';
+  if (queue.includes('digital')) return 'digital';
+  if (queue.includes('subscription')) return 'subscription';
+  if (queue.includes('physical')) return 'physical';
+  return 'unknown';
 }

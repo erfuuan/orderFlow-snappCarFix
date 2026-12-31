@@ -13,15 +13,8 @@ export type AppMode = {
 };
 
 const ALL_WORKERS = Object.values(Worker);
-const IMPLEMENTED_ALL_WORKERS: Worker[] = [
-  Worker.PAYMENT,
-  Worker.DIGITAL,
-  Worker.SUBSCRIPTION,
-  Worker.OUTBOX,
-  Worker.RECOVERY,
-];
 const WORKER_FLAGS = new Map<string, Worker>(ALL_WORKERS.map((worker) => [`--worker-${worker}`, worker]));
-const SUPPORTED_FLAGS = ['--all', '--backend', ...WORKER_FLAGS.keys()];
+const SUPPORTED_FLAGS = ['--all', '--backend', '--worker', ...WORKER_FLAGS.keys()];
 
 /** Nest CLI JSON.stringifies args after `--`; normalize quotes before matching. */
 function normalizeFlag(flag: string): string {
@@ -42,6 +35,7 @@ function flagsFromNpmConfig(): string[] {
   const flags: string[] = [];
   if (hasNpmConfigFlag('all')) flags.push('--all');
   if (hasNpmConfigFlag('backend')) flags.push('--backend');
+  if (hasNpmConfigFlag('worker')) flags.push('--worker');
   for (const worker of ALL_WORKERS) {
     if (hasNpmConfigFlag(`worker_${worker}`)) flags.push(`--worker-${worker}`);
   }
@@ -54,9 +48,10 @@ function collectRuntimeFlags(): string[] {
 
 /**
  * Resolves the process mode from CLI / npm flags.
- * A process-mode flag is required so watch restarts cannot silently start consumers.
- * `--all` starts the HTTP API and every implemented worker. Physical consumption stays disabled.
- * Several worker flags may be combined; `--all` and `--backend` must stand alone.
+ * With no explicit mode, default to the complete API + worker process.
+ * `--all` starts the HTTP API and every worker, including physical consumption and recovery.
+ * `--worker` starts every worker in one process without the HTTP API.
+ * Several worker flags may be combined; `--all`, `--backend` and `--worker` must stand alone.
  */
 export function getAppMode(args: string[] = collectRuntimeFlags()): AppMode {
   const flags = [...new Set(args.map(normalizeFlag))];
@@ -67,22 +62,25 @@ export function getAppMode(args: string[] = collectRuntimeFlags()): AppMode {
   }
 
   if (flags.length === 0) {
-    throw new Error(`A process-mode flag is required. Supported: ${SUPPORTED_FLAGS.join(', ')}`);
+    return { backend: true, workers: [...ALL_WORKERS] };
   }
 
-  for (const exclusive of ['--all', '--backend']) {
+  for (const exclusive of ['--all', '--backend', '--worker']) {
     if (flags.includes(exclusive) && flags.length > 1) {
       throw new Error(`Conflicting process-mode flags: ${flags.join(', ')}. ${exclusive} cannot be combined.`);
     }
   }
 
   if (flags[0] === '--all') {
-    return { backend: true, workers: [...IMPLEMENTED_ALL_WORKERS] };
+    return { backend: true, workers: [...ALL_WORKERS] };
   }
   if (flags[0] === '--backend') {
     return { backend: true, workers: [] };
   }
-  return { backend: false, workers: flags.map((flag) => WORKER_FLAGS.get(flag)!) };
+  if (flags[0] === '--worker') {
+    return { backend: false, workers: [...ALL_WORKERS] };
+  }
+  return { backend: false, workers: [...new Set(flags.map((flag) => WORKER_FLAGS.get(flag)!))] };
 }
 
 export function isBackendEnabled(): boolean {

@@ -2,6 +2,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, type OutboxEvent } from '../../../database/generated/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { OutboxStatus } from '../enums/outbox-status.enum.js';
+import { attachTraceContextToPayload } from '../../observe/tracing/trace-context.js';
+
+function isInputJsonObject(value: unknown): value is Prisma.InputJsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function tracedOutboxPayload(payload: Prisma.InputJsonValue): Prisma.InputJsonValue {
+  const traced = attachTraceContextToPayload(payload);
+  return isInputJsonObject(traced) ? traced : payload;
+}
 
 export type OutboxInsertInput = {
   eventId: string;
@@ -78,7 +88,7 @@ export class OutboxService {
         eventType: input.eventType,
         aggregateType: input.aggregateType,
         aggregateId: input.aggregateId,
-        payload: input.payload,
+        payload: tracedOutboxPayload(input.payload),
         status: OutboxStatus.PENDING,
       },
     });

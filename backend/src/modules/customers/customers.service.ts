@@ -125,6 +125,13 @@ export class CustomersService {
     });
   }
 
+  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
+    await this.prisma.customer.update({
+      where: { id },
+      data: { passwordHash },
+    });
+  }
+
   async findIdentityById(id: string) {
     return this.prisma.customer.findUnique({
       where: { id },

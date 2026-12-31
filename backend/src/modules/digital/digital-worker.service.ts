@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
 import { OrderItemStatus, Prisma, ProductType } from '../../database/generated/client.js';
-import { isPrismaUniqueViolation } from '../../common/prisma-errors.js';
+import { isPrismaUniqueViolation, isTransientDatabaseConflict } from '../../common/prisma-errors.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
 import { readFulfillmentSettings, type FulfillmentSettings } from '../fulfillment/fulfillment.config.js';
@@ -19,6 +19,15 @@ import {
   type ClaimedFulfillmentItem,
 } from '../fulfillment/fulfillment.service.js';
 import { DigitalService, PermanentDigitalFulfillmentError } from './digital.service.js';
+import { normalizeFailureReason } from '../../infrastructure/observe/metrics/metrics.constants.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import {
+  SPAN_DIGITAL_ENTITLEMENT,
+  SPAN_DIGITAL_PROCESS,
+  SPAN_FULFILLMENT_CLAIM,
+  SPAN_FULFILLMENT_FINALIZE,
+} from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { recordBusinessOutcome, setWorkerRole, withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 
 export type DigitalHandleResult =
   | { action: 'ack' }
@@ -38,6 +47,7 @@ export class DigitalWorkerService {
     private readonly digital: DigitalService,
     private readonly redis: RedisService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readFulfillmentSettings(config);
   }
@@ -51,6 +61,24 @@ export class DigitalWorkerService {
   }
 
   async processRequested(envelope: DigitalFulfillmentEnvelope): Promise<DigitalHandleResult> {
+    return withSpan(SPAN_DIGITAL_PROCESS, async (span) => {
+      setWorkerRole('digital');
+      span.setAttributes({
+        'order.id': envelope.payload.orderId,
+        'order.item.id': envelope.payload.orderItemId,
+        'product.type': ProductType.DIGITAL,
+      });
+      const result = await this.processRequestedInner(envelope);
+      span.setAttribute('messaging.disposition', result.action);
+      if (result.action === 'retry' || result.action === 'dlq') {
+        span.setAttribute('fulfillment.outcome', result.action);
+        recordBusinessOutcome(result.action, { 'fulfillment.outcome': result.action });
+      }
+      return result;
+    });
+  }
+
+  private async processRequestedInner(envelope: DigitalFulfillmentEnvelope): Promise<DigitalHandleResult> {
     const started = Date.now();
     const { messageId, correlationId, payload } = envelope;
     const logBase = {
@@ -65,6 +93,8 @@ export class DigitalWorkerService {
 
     try {
       if (await this.fulfillment.hasProcessedMessage(DIGITAL_FULFILLMENT_CONSUMER_NAME, messageId)) {
+        this.metrics?.recordRabbitDuplicate('digital');
+        recordBusinessOutcome('duplicate', { 'fulfillment.outcome': 'duplicate' });
         this.logger.log({ msg: 'Duplicate digital fulfillment message detected', ...logBase });
         return { action: 'ack' };
       }
@@ -89,16 +119,18 @@ export class DigitalWorkerService {
       }
 
       return await this.withItemLock(payload.orderItemId, logBase, async () => {
-        const claim = await this.fulfillment.claimItem({
-          orderId: payload.orderId,
-          orderItemId: payload.orderItemId,
-          expectedProductType: ProductType.DIGITAL,
-          consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
-          messageId,
-          leaseDurationMs: this.settings.processingLeaseMs,
-          correlationId,
-          expectedAttempts: envelope.payload.expectedAttempts ?? 0,
-        });
+        const claim = await withSpan(SPAN_FULFILLMENT_CLAIM, () =>
+          this.fulfillment.claimItem({
+            orderId: payload.orderId,
+            orderItemId: payload.orderItemId,
+            expectedProductType: ProductType.DIGITAL,
+            consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+            messageId,
+            leaseDurationMs: this.settings.processingLeaseMs,
+            correlationId,
+            expectedAttempts: envelope.payload.expectedAttempts ?? 0,
+          }),
+        );
 
         if (claim.kind === 'already-processed') return { action: 'ack' };
         if (claim.kind === 'missing' || claim.kind === 'invalid-relationship') {
@@ -159,7 +191,12 @@ export class DigitalWorkerService {
           maxAttempts: claim.claimed.maxAttempts,
           itemStatus: claim.claimed.status,
         });
-        return this.executeClaimed(claim.claimed, envelope, started);
+        this.metrics?.incFulfillmentActive(ProductType.DIGITAL);
+        try {
+          return await this.executeClaimed(claim.claimed, envelope, started);
+        } finally {
+          this.metrics?.decFulfillmentActive(ProductType.DIGITAL);
+        }
       });
     } catch (error) {
       if (error instanceof PermanentDigitalFulfillmentError) {
@@ -182,23 +219,10 @@ export class DigitalWorkerService {
     started: number,
   ): Promise<DigitalHandleResult> {
     try {
-      const entitlement = await this.prisma.$transaction(async (tx) => {
-        const created = await this.digital.createEntitlement(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-        });
-        const completed = await this.fulfillment.completeOwnedItem(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-          metadata: { entitlementId: created.id, productType: ProductType.DIGITAL },
-        });
-        if (completed !== 'finalized') throw new OwnershipLostError();
-        return created;
-      });
+      const entitlement = await this.completeClaimedWithRetry(claimed, envelope);
+      this.metrics?.recordFulfillmentOutcome(ProductType.DIGITAL, 'success', 'none', Math.max(0, (Date.now() - started) / 1000));
+      recordBusinessOutcome('success', { 'fulfillment.outcome': 'success' });
+      await this.recordTerminalOrder(claimed.orderId);
 
       this.logger.log({
         msg: 'Digital entitlement granted',
@@ -223,6 +247,18 @@ export class DigitalWorkerService {
           await this.fulfillment.recordProcessedMessage(DIGITAL_FULFILLMENT_CONSUMER_NAME, envelope.messageId);
           return { action: 'ack' };
         }
+      }
+      if (isTransientDatabaseConflict(error)) {
+        this.logger.warn({
+          msg: 'Digital fulfillment hit a transient database conflict',
+          context: DigitalWorkerService.name,
+          workerId: this.workerId,
+          orderId: claimed.orderId,
+          orderItemId: claimed.id,
+          errorCode: 'TRANSIENT_DB_CONFLICT',
+          err: describeError(error),
+        });
+        return { action: 'retry', reason: 'Transient database conflict during digital fulfillment' };
       }
       if (error instanceof OwnershipLostError) {
         this.logger.warn({
@@ -273,6 +309,8 @@ export class DigitalWorkerService {
       if (outcome !== 'finalized') {
         return { action: 'retry', reason: 'Fulfillment ownership was lost before retry scheduling' };
       }
+      this.metrics?.recordFulfillmentOutcome(ProductType.DIGITAL, 'retry', 'retry', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRetryScheduled('automatic', ProductType.DIGITAL);
       this.logger.warn({
         msg: 'Digital business retry scheduled',
         context: DigitalWorkerService.name,
@@ -315,6 +353,14 @@ export class DigitalWorkerService {
       if (outcome !== 'finalized') {
         return { action: 'retry', reason: 'Fulfillment ownership was lost before failure finalization' };
       }
+      this.metrics?.recordFulfillmentOutcome(
+        ProductType.DIGITAL,
+        'failed',
+        normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
+        Math.max(0, (Date.now() - started) / 1000),
+      );
+      if (claimed.attempts >= claimed.maxAttempts) this.metrics?.recordRetryExhausted('automatic', ProductType.DIGITAL);
+      await this.recordTerminalOrder(claimed.orderId);
       this.logger.error({
         msg: 'Digital item failed',
         context: DigitalWorkerService.name,
@@ -333,8 +379,65 @@ export class DigitalWorkerService {
     }
   }
 
+  private async completeClaimedWithRetry(
+    claimed: ClaimedFulfillmentItem,
+    envelope: DigitalFulfillmentEnvelope,
+  ) {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          const locked = await this.fulfillment.lockOrderPaymentAndItem(tx, claimed.orderId, claimed.id);
+          if (
+            !locked ||
+            !locked.leaseValid ||
+            locked.item.status !== OrderItemStatus.PROCESSING ||
+            locked.item.processingToken !== claimed.processingToken
+          ) {
+            throw new OwnershipLostError();
+          }
+          const created = await withSpan(SPAN_DIGITAL_ENTITLEMENT, () =>
+            this.digital.createEntitlement(tx, {
+              orderId: claimed.orderId,
+              orderItemId: claimed.id,
+            }),
+          );
+          const completed = await withSpan(SPAN_FULFILLMENT_FINALIZE, () =>
+            this.fulfillment.completeOwnedItem(tx, {
+              orderId: claimed.orderId,
+              orderItemId: claimed.id,
+              processingToken: claimed.processingToken,
+              consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
+              messageId: envelope.messageId,
+              correlationId: envelope.correlationId,
+              metadata: { entitlementId: created.id, productType: ProductType.DIGITAL },
+            }),
+          );
+          if (completed !== 'finalized') throw new OwnershipLostError();
+          return created;
+        });
+      } catch (error) {
+        lastError = error;
+        if (!isTransientDatabaseConflict(error) || attempt === 3) throw error;
+      }
+    }
+    throw lastError;
+  }
+
   private isPermanentPersistenceError(error: unknown): boolean {
     return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
+  }
+
+  private async recordTerminalOrder(orderId: string): Promise<void> {
+    if (!this.metrics) return;
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: { status: true, createdAt: true },
+    });
+    if (!order) return;
+    if (order.status === 'COMPLETED' || order.status === 'FAILED' || order.status === 'PARTIALLY_FAILED') {
+      this.metrics?.recordOrderTransition('PROCESSING', order.status, order.createdAt);
+    }
   }
 
   private async withItemLock<T>(

@@ -20,5 +20,5 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/src/database ./src/database
 USER node
 EXPOSE 3000
-ENTRYPOINT ["node", "dist/main.js"]
+ENTRYPOINT ["node", "--experimental-loader", "@opentelemetry/instrumentation/hook.mjs", "--import", "./dist/infrastructure/observe/tracing/tracing.bootstrap.js", "dist/main.js"]
 CMD ["--all"]

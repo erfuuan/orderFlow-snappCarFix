@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
@@ -7,6 +7,9 @@ import { readPaymentSettings, type PaymentSettings } from './payment.config.js';
 import { PAYMENT_RECOVERY_CRON_NAME } from './payment.constants.js';
 import { PaymentWorkerService } from './payment-worker.service.js';
 import { PaymentsService } from './payments.service.js';
+import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
+import { SPAN_RECOVERY_PAYMENT } from '../../infrastructure/observe/tracing/tracing.constants.js';
+import { setWorkerRole, withSpan } from '../../infrastructure/observe/tracing/tracing.service.js';
 
 @Injectable()
 export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
@@ -21,11 +24,15 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     private readonly worker: PaymentWorkerService,
     private readonly schedulerRegistry: SchedulerRegistry,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.settings = readPaymentSettings(config);
   }
 
   onModuleInit(): void {
+    if (this.schedulerRegistry.doesExist('cron', PAYMENT_RECOVERY_CRON_NAME)) {
+      throw new Error('Payment recovery is already registered');
+    }
     const job = CronJob.from({
       cronTime: this.settings.recoveryCronExpression,
       onTick: () => this.recoverPayments(),
@@ -86,6 +93,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async processBatch(): Promise<void> {
+    const started = Date.now();
     try {
       let processed = 0;
       while (processed < this.settings.recoveryBatchSize && !this.shuttingDown) {
@@ -104,10 +112,17 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
           batchSize: claimed.length,
         });
 
-        await Promise.all(
-          claimed.map((payment) => this.worker.reconcileClaimed(payment, payment.orderId)),
-        );
+        await withSpan(SPAN_RECOVERY_PAYMENT, async (span) => {
+          setWorkerRole('recovery');
+          span.setAttributes({
+            'recovery.type': 'payment',
+            'recovery.item_count': claimed.length,
+            'recovery.outcome': 'reconcile',
+          });
+          await Promise.all(claimed.map((payment) => this.worker.reconcileClaimed(payment, payment.orderId)));
+        });
         processed += claimed.length;
+        this.metrics?.recordRecoveryItem('payment', 'reconciled', claimed.length);
       }
 
       const remaining = this.settings.recoveryBatchSize - processed;
@@ -120,10 +135,21 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
             workerId: this.worker.workerId,
             batchSize: stale.length,
           });
-          await Promise.all(stale.map((payment) => this.worker.processPendingRecovery(payment.paymentId, payment.orderId)));
+          await withSpan(SPAN_RECOVERY_PAYMENT, async (span) => {
+            setWorkerRole('recovery');
+            span.setAttributes({
+              'recovery.type': 'payment_pending',
+              'recovery.item_count': stale.length,
+              'recovery.outcome': 'recovered',
+            });
+            await Promise.all(stale.map((payment) => this.worker.processPendingRecovery(payment.paymentId, payment.orderId)));
+          });
+          this.metrics?.recordRecoveryItem('payment_pending', 'recovered', stale.length);
         }
       }
+      this.metrics?.recordRecoveryRun('payment', 'success', Math.max(0, (Date.now() - started) / 1000));
     } catch (error) {
+      this.metrics?.recordRecoveryRun('payment', 'failure', Math.max(0, (Date.now() - started) / 1000));
       this.logger.error({
         msg: 'Payment recovery batch failed',
         context: PaymentRecoveryService.name,

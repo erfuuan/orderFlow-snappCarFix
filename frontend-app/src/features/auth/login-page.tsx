@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2, Phone } from "lucide-react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -72,6 +73,11 @@ export function LoginPage() {
           error={form.formState.errors.password?.message}
           autoComplete="current-password"
         />
+        <div className="flex justify-end">
+          <Link href="/forgot-password" className="text-sm font-bold text-[#008C3D] hover:underline">
+            {t("forgotPassword")}
+          </Link>
+        </div>
         {formError ? <AuthFormError message={formError} /> : null}
         <AuthSubmitButton loading={form.formState.isSubmitting}>
           {form.formState.isSubmitting ? (

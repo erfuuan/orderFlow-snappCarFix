@@ -1,4 +1,4 @@
-export const ACCESS_TOKEN_KEY = "orderflow_access_token";
+const ACCESS_TOKEN_KEY = "orderflow_access_token";
 
 export type AuthCustomer = {
   id: string;

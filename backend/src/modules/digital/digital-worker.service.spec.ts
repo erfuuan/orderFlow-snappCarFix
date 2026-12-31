@@ -45,6 +45,7 @@ describe('DigitalWorkerService', () => {
     completeOwnedItem: vi.fn(),
     scheduleOwnedRetry: vi.fn(),
     failOwnedItem: vi.fn(),
+    lockOrderPaymentAndItem: vi.fn(),
     retryDelayMs: vi.fn().mockReturnValue(5000),
   };
   const digital = {
@@ -108,6 +109,7 @@ describe('DigitalWorkerService', () => {
   it('falls back to PostgreSQL when Redis is unavailable and completes a claimed item', async () => {
     fulfillment.claimItem.mockResolvedValue({
       kind: 'claimed',
+      previousOrderStatus: 'PAID',
       claimed: {
         id: envelope.payload.orderItemId,
         orderId: envelope.payload.orderId,
@@ -118,12 +120,41 @@ describe('DigitalWorkerService', () => {
       },
     });
     prisma.$transaction.mockImplementation(async (run: (tx: object) => unknown) => run({}));
+    fulfillment.lockOrderPaymentAndItem.mockResolvedValue({
+      leaseValid: true,
+      item: { status: 'PROCESSING', processingToken: 'token' },
+    });
     digital.createEntitlement.mockResolvedValue({ id: 'ent-1' });
     fulfillment.completeOwnedItem.mockResolvedValue('finalized');
 
     await expect(worker.processRequested(envelope)).resolves.toEqual({ action: 'ack' });
+    expect(fulfillment.lockOrderPaymentAndItem).toHaveBeenCalled();
     expect(digital.createEntitlement).toHaveBeenCalled();
     expect(fulfillment.completeOwnedItem).toHaveBeenCalled();
+    expect(fulfillment.lockOrderPaymentAndItem.mock.invocationCallOrder[0]).toBeLessThan(
+      digital.createEntitlement.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('retries a transient deadlock without scheduling a business retry', async () => {
+    fulfillment.claimItem.mockResolvedValue({
+      kind: 'claimed',
+      previousOrderStatus: 'PAID',
+      claimed: {
+        id: envelope.payload.orderItemId,
+        orderId: envelope.payload.orderId,
+        processingToken: 'token',
+        attempts: 1,
+        maxAttempts: 3,
+        status: 'PROCESSING',
+      },
+    });
+    prisma.$transaction.mockRejectedValue(new Error('deadlock detected'));
+    await expect(worker.processRequested(envelope)).resolves.toEqual({
+      action: 'retry',
+      reason: 'Transient database conflict during digital fulfillment',
+    });
+    expect(fulfillment.scheduleOwnedRetry).not.toHaveBeenCalled();
   });
 
   it('acks a completed item only after verifying the entitlement', async () => {

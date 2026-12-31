@@ -13,5 +13,11 @@ frontend-app/.next/
 frontend-app/out/
 
 .DS_Store
+deploy/monitoring/prometheus/targets/*.json
 .idea/
 .vscode/
+
+# k6 load-test generated artifacts (summaries contain per-run test context)
+load-tests/results/
+load-tests/**/*.summary.json
+load-tests/**/*.log

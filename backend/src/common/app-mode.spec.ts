@@ -1,7 +1,7 @@
 import { getAppMode, isBackendEnabled, isWorkerEnabled, Worker } from './app-mode.js';
 
 const workers = Object.values(Worker);
-const npmConfigKeys = ['all', 'backend', ...workers.map((worker) => `worker_${worker}`)].map(
+const npmConfigKeys = ['all', 'backend', 'worker', ...workers.map((worker) => `worker_${worker}`)].map(
   (name) => `npm_config_${name}`,
 );
 
@@ -29,22 +29,23 @@ describe('app mode', () => {
     }
   });
 
-  it('requires an explicit process-mode flag', () => {
+  it('defaults to API plus every worker when no mode is provided', () => {
     setArgs();
-    expect(() => getAppMode()).toThrow(/process-mode flag is required/);
+    expect(getAppMode()).toEqual({ backend: true, workers });
   });
 
-  it('enables implemented workers except physical for --all', () => {
+  it('enables every worker for --all', () => {
     setArgs('--all');
     expect(isBackendEnabled()).toBe(true);
-    expect(workers.filter(isWorkerEnabled)).toEqual([
-      Worker.PAYMENT,
-      Worker.DIGITAL,
-      Worker.SUBSCRIPTION,
-      Worker.OUTBOX,
-      Worker.RECOVERY,
-    ]);
-    expect(isWorkerEnabled(Worker.PHYSICAL)).toBe(false);
+    expect(workers.filter(isWorkerEnabled)).toEqual(workers);
+    expect(isWorkerEnabled(Worker.PHYSICAL)).toBe(true);
+    expect(isWorkerEnabled(Worker.RECOVERY)).toBe(true);
+  });
+
+  it('enables every worker without HTTP for --worker', () => {
+    setArgs('--worker');
+    expect(isBackendEnabled()).toBe(false);
+    expect(workers.filter(isWorkerEnabled)).toEqual(workers);
   });
 
   it('enables only HTTP for --backend', () => {
@@ -64,6 +65,21 @@ describe('app mode', () => {
       backend: false,
       workers: [Worker.OUTBOX, Worker.RECOVERY],
     });
+  });
+
+  it('keeps physical and recovery as standalone worker flags', () => {
+    expect(getAppMode(['--worker-physical'])).toEqual({ backend: false, workers: [Worker.PHYSICAL] });
+    expect(getAppMode(['--worker-recovery'])).toEqual({ backend: false, workers: [Worker.RECOVERY] });
+    expect(getAppMode(['--worker-physical', '--worker-recovery'])).toEqual({
+      backend: false,
+      workers: [Worker.PHYSICAL, Worker.RECOVERY],
+    });
+  });
+
+  it('reads --worker from npm_config_worker', () => {
+    setArgs();
+    process.env.npm_config_worker = 'true';
+    expect(getAppMode()).toEqual({ backend: false, workers });
   });
 
   it('reads --backend from npm_config_backend', () => {
@@ -88,6 +104,9 @@ describe('app mode', () => {
 
   it.each([
     ['--all', '--backend'],
+    ['--all', '--worker'],
+    ['--backend', '--worker'],
+    ['--worker', '--worker-payment'],
     ['--all', '--worker-payment'],
     ['--backend', '--worker-outbox'],
   ])('rejects conflicting flags %s %s', (...args) => {

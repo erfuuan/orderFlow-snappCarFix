@@ -1,0 +1,30 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# Optional local overlay: `--all` or `--backend` on 9100 plus standalone `--worker-physical` on 9104.
+# Use only while the standalone physical worker process is running. `--all` already includes physical work.
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['rabbitmq:15692']
+
+  - job_name: rabbitmq-per-object
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: ['rabbitmq:15692']
+
+  - job_name: orderflow-local
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['host.docker.internal:9100']
+        labels:
+          process: all
+      - targets: ['host.docker.internal:9104']
+        labels:
+          process: physical

@@ -162,4 +162,9 @@ describe('RabbitmqConsumerHost', () => {
     await start();
     expect(() => host.register({ queue: 'late', handler: async () => undefined })).toThrow(/before/);
   });
+
+  it('refuses a second registration for the same queue', () => {
+    host.register({ queue: 'q', handler: async () => undefined });
+    expect(() => host.register({ queue: 'q', handler: async () => undefined })).toThrow(/already registered/);
+  });
 });

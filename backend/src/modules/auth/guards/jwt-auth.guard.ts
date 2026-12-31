@@ -1,8 +1,9 @@
-import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
 import { CustomersService } from '../../customers/customers.service.js';
+import { AuthService } from '../auth.service.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import type { AuthenticatedRequest } from '../decorators/current-customer.decorator.js';
 
@@ -11,6 +12,7 @@ const DOCS_PREFIXES = ['/api/v1/docs-swagger', '/api/v1/docs-scalar'];
 
 type AccessTokenPayload = {
   sub?: unknown;
+  tv?: unknown;
 };
 
 @Injectable()
@@ -19,6 +21,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly jwt: JwtService,
     private readonly customers: CustomersService,
+    private readonly auth: AuthService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -47,6 +50,18 @@ export class JwtAuthGuard implements CanActivate {
 
     const customer = await this.customers.findIdentityById(payload.sub);
     if (!customer) throw new UnauthorizedException('Authentication required');
+
+    const tokenVersion = typeof payload.tv === 'number' && Number.isInteger(payload.tv) ? payload.tv : 0;
+    let currentVersion: number;
+    try {
+      currentVersion = await this.auth.readTokenVersion(payload.sub);
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('Authentication is temporarily unavailable');
+    }
+    if (tokenVersion !== currentVersion) {
+      throw new UnauthorizedException('Authentication required');
+    }
 
     request.customer = customer;
     return true;

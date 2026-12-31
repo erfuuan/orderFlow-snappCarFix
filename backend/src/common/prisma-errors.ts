@@ -5,6 +5,15 @@ export function isPrismaUniqueViolation(error: unknown): error is Prisma.PrismaC
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
 
+/** Deadlocks and serialization failures can be retried without consuming a business attempt. */
+export function isTransientDatabaseConflict(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /deadlock detected|could not serialize|40P01|40001/i.test(message);
+}
+
 export function uniqueConstraintFields(error: Prisma.PrismaClientKnownRequestError): string[] {
   const target = error.meta?.target;
   if (Array.isArray(target)) return target.map(String);
