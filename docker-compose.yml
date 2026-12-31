@@ -1,0 +1,80 @@
+name: orderflow
+
+x-app: &app
+  image: orderflow-backend:latest
+  build:
+    context: ./backend
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 30s
+  env_file: .env
+  environment:
+    NODE_ENV: production
+    PORT: 3000
+    POSTGRES_HOST: orderflow-postgres
+    POSTGRES_PORT: 5432
+    REDIS_HOST: orderflow-redis
+    REDIS_PORT: 6379
+    RABBITMQ_HOST: orderflow-rabbitmq
+    RABBITMQ_PORT: 5672
+  networks: [orderflow-network]
+
+services:
+  backend:
+    <<: *app
+    command: ["--backend"]
+    ports:
+      - "${PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health/live').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker-payment:
+    <<: *app
+    command: ["--worker-payment"]
+
+  worker-digital:
+    <<: *app
+    command: ["--worker-digital"]
+
+  worker-subscription:
+    <<: *app
+    command: ["--worker-subscription"]
+
+  worker-physical:
+    <<: *app
+    command: ["--worker-physical"]
+
+  worker-outbox:
+    <<: *app
+    command: ["--worker-outbox"]
+
+  worker-recovery:
+    <<: *app
+    command: ["--worker-recovery"]
+
+  frontend:
+    image: orderflow-frontend:latest
+    build:
+      context: ./frontend-app
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:3000/api/v1}
+        NEXT_PUBLIC_PREVIEW_MODE: ${NEXT_PUBLIC_PREVIEW_MODE:-false}
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      HOSTNAME: 0.0.0.0
+    networks: [orderflow-network]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  orderflow-network:
+    name: orderflow-network
+    external: true
