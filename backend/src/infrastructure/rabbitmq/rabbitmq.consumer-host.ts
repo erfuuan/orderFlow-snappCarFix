@@ -81,18 +81,6 @@ export class RabbitmqConsumerHost implements OnModuleDestroy {
     }
   }
 
-  ack(channel: Channel, message: ConsumeMessage, worker: string, disposition: string = 'ack'): void {
-    channel.ack(message);
-    this.metrics?.recordRabbitDisposition(worker, disposition);
-    recordMessagingDisposition(disposition);
-  }
-
-  nack(channel: Channel, message: ConsumeMessage, worker: string, requeue: boolean): void {
-    channel.nack(message, false, requeue);
-    this.metrics?.recordRabbitDisposition(worker, requeue ? 'requeue' : 'nack');
-    recordMessagingDisposition(requeue ? 'requeue' : 'nack');
-  }
-
   private async waitForPublisher(): Promise<void> {
     const deadline = Date.now() + PUBLISHER_READY_TIMEOUT_MS;
     while (!this.producer.isReady()) {

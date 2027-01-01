@@ -87,12 +87,15 @@ export class PaymentConsumer implements OnModuleInit, OnModuleDestroy {
       receivedFields: (envelope) => ({ orderId: envelope.payload.orderId, paymentId: envelope.payload.paymentId, eventType: envelope.eventType }),
       retryHeader: PAYMENT_RETRY_COUNT_HEADER, retryMax: this.settings.retryMaxAttempts,
       retryDelayMs: this.settings.retryDelayMs,
-      retryExchange: ORDERFLOW_RETRY_EXCHANGE, retryRoutingKey: PAYMENT_RETRY_ROUTING_KEY,
-      deadExchange: ORDERFLOW_DLX_EXCHANGE, deadRoutingKey: PAYMENT_DEAD_ROUTING_KEY,
-      failureClassHeader: PAYMENT_FAILURE_CLASS_HEADER, failureAtHeader: PAYMENT_FAILURE_AT_HEADER,
-      originalExchangeHeader: PAYMENT_ORIGINAL_EXCHANGE_HEADER,
-      originalRoutingKeyHeader: PAYMENT_ORIGINAL_ROUTING_KEY_HEADER,
-      originalExchange: ORDERFLOW_EVENTS_EXCHANGE, originalRoutingKey: PAYMENT_REQUESTED_ROUTING_KEY,
+      routes: {
+        retryExchange: ORDERFLOW_RETRY_EXCHANGE, retryRoutingKey: PAYMENT_RETRY_ROUTING_KEY,
+        deadExchange: ORDERFLOW_DLX_EXCHANGE, deadRoutingKey: PAYMENT_DEAD_ROUTING_KEY,
+        originalExchange: ORDERFLOW_EVENTS_EXCHANGE, originalRoutingKey: PAYMENT_REQUESTED_ROUTING_KEY,
+      },
+      headers: {
+        failureClass: PAYMENT_FAILURE_CLASS_HEADER, failureAt: PAYMENT_FAILURE_AT_HEADER,
+        originalExchange: PAYMENT_ORIGINAL_EXCHANGE_HEADER, originalRoutingKey: PAYMENT_ORIGINAL_ROUTING_KEY_HEADER,
+      },
       classify: (error) => error instanceof PermanentPaymentMessageError ? error.errorCode : 'PERMANENT_FAILURE',
       messages: {
         handlerFailed: 'Payment consumer handler failed',

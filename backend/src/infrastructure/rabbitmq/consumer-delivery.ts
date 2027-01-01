@@ -30,16 +30,20 @@ export async function handleConsumerDelivery<T extends Envelope>(input: {
   retryHeader: string;
   retryMax: number;
   retryDelayMs: number;
-  retryExchange: string;
-  retryRoutingKey: string;
-  deadExchange: string;
-  deadRoutingKey: string;
-  failureClassHeader: string;
-  failureAtHeader: string;
-  originalExchangeHeader: string;
-  originalRoutingKeyHeader: string;
-  originalExchange: string;
-  originalRoutingKey: string;
+  routes: {
+    retryExchange: string;
+    retryRoutingKey: string;
+    deadExchange: string;
+    deadRoutingKey: string;
+    originalExchange: string;
+    originalRoutingKey: string;
+  };
+  headers: {
+    failureClass: string;
+    failureAt: string;
+    originalExchange: string;
+    originalRoutingKey: string;
+  };
   classify: (error: unknown) => string;
   messages: { handlerFailed: string; retryScheduled: string; retryFailed: string; deadLettered: string; deadFailed: string };
 }): Promise<void> {
@@ -54,7 +58,7 @@ export async function handleConsumerDelivery<T extends Envelope>(input: {
     const classification = errorCode ?? input.classify(error);
     const reason = error instanceof Error ? error.message : String(error);
     try {
-      await input.producer.publishBuffer(input.deadExchange, input.deadRoutingKey, message.content, {
+      await input.producer.publishBuffer(input.routes.deadExchange, input.routes.deadRoutingKey, message.content, {
         persistent: true,
         mandatory: true,
         contentType: message.properties.contentType ?? 'application/octet-stream',
@@ -64,10 +68,10 @@ export async function handleConsumerDelivery<T extends Envelope>(input: {
         headers: {
           ...message.properties.headers,
           [input.retryHeader]: retryCount,
-          [input.failureClassHeader]: classification,
-          [input.failureAtHeader]: new Date().toISOString(),
-          [input.originalExchangeHeader]: input.originalExchange,
-          [input.originalRoutingKeyHeader]: input.originalRoutingKey,
+          [input.headers.failureClass]: classification,
+          [input.headers.failureAt]: new Date().toISOString(),
+          [input.headers.originalExchange]: input.routes.originalExchange,
+          [input.headers.originalRoutingKey]: input.routes.originalRoutingKey,
         },
       });
       channel.ack(message);
@@ -87,7 +91,7 @@ export async function handleConsumerDelivery<T extends Envelope>(input: {
       return;
     }
     try {
-      await input.producer.publishBuffer(input.retryExchange, input.retryRoutingKey, message.content, {
+      await input.producer.publishBuffer(input.routes.retryExchange, input.routes.retryRoutingKey, message.content, {
         persistent: true,
         mandatory: true,
         contentType: message.properties.contentType ?? 'application/json',

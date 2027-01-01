@@ -89,6 +89,47 @@ describe('PaymentRecoveryService', () => {
     expect(worker.reconcileClaimed).toHaveBeenCalledTimes(4);
   });
 
+  it('bounds stale pending recovery concurrency and the total batch budget', async () => {
+    payments.claimRecoverable.mockResolvedValueOnce([{ id: '1', orderId: 'o1' }]).mockResolvedValue([]);
+    payments.claimStalePending.mockResolvedValueOnce([
+      { paymentId: '2', orderId: 'o2' }, { paymentId: '3', orderId: 'o3' },
+      { paymentId: '4', orderId: 'o4' },
+    ]);
+    let active = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    worker.processPendingRecovery.mockImplementation(() => {
+      active += 1;
+      peak = Math.max(peak, active);
+      return new Promise<void>((resolve) => releases.push(() => { active -= 1; resolve(); }));
+    });
+    const batch = recovery.recoverPayments();
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    expect(peak).toBe(2);
+    releases.splice(0).forEach((release) => release());
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    releases.splice(0).forEach((release) => release());
+    await batch;
+    expect(payments.claimStalePending).toHaveBeenCalledWith(3, 60_000);
+    expect(worker.processPendingRecovery).toHaveBeenCalledTimes(3);
+    expect(peak).toBe(2);
+  });
+
+  it('stops stale pending recovery between waves during shutdown', async () => {
+    payments.claimStalePending.mockResolvedValueOnce([
+      { paymentId: '1', orderId: 'o1' }, { paymentId: '2', orderId: 'o2' },
+      { paymentId: '3', orderId: 'o3' },
+    ]);
+    const releases: Array<() => void> = [];
+    worker.processPendingRecovery.mockImplementation(() => new Promise<void>((resolve) => { releases.push(resolve); }));
+    const batch = recovery.recoverPayments();
+    await vi.waitFor(() => expect(worker.processPendingRecovery).toHaveBeenCalledTimes(2));
+    const shutdown = recovery.onModuleDestroy();
+    releases.forEach((release) => release());
+    await Promise.all([batch, shutdown]);
+    expect(worker.processPendingRecovery).toHaveBeenCalledTimes(2);
+  });
+
   it('does not claim new recovery work after shutdown starts', async () => {
     await recovery.onModuleDestroy();
     await recovery.recoverPayments();

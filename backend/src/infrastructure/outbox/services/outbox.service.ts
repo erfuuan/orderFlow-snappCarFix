@@ -98,6 +98,26 @@ export class OutboxService {
     return event;
   }
 
+  /** Inserts fulfillment events in the caller's transaction, retaining each event's trace context. */
+  async insertMany(inputs: OutboxInsertInput[], tx: Prisma.TransactionClient): Promise<void> {
+    for (let offset = 0; offset < inputs.length; offset += 250) {
+      const batch = inputs.slice(offset, offset + 250);
+      await tx.outboxEvent.createMany({
+        data: batch.map((input) => ({
+          eventId: input.eventId,
+          eventType: input.eventType,
+          aggregateType: input.aggregateType,
+          aggregateId: input.aggregateId,
+          payload: tracedOutboxPayload(input.payload),
+          status: OutboxStatus.PENDING,
+        })),
+      });
+      for (const input of batch) {
+        this.logger.log(`Outbox event created eventId=${input.eventId} eventType=${input.eventType} aggregateId=${input.aggregateId}`);
+      }
+    }
+  }
+
   /**
    * Atomically claims eligible PENDING rows with SKIP LOCKED.
    * Increments attempts, assigns a fresh processing token, and starts a finite lease using database time.

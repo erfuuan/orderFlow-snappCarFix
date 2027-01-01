@@ -141,6 +141,43 @@ describe('RabbitmqProducer', () => {
     expect(channel.publish).toHaveBeenCalledTimes(2);
   });
 
+  it('releases a waiting publisher when a backpressured channel closes', async () => {
+    await setup(connection as unknown as ChannelModel);
+    writeOk = false;
+    const first = producer.publish('ex', 'key', { n: 1 });
+    await vi.waitFor(() => expect(channel.publish).toHaveBeenCalledTimes(1));
+    const waiting = producer.publish('ex', 'key', { n: 2 });
+    channel.emit('close');
+    await expect(waiting).rejects.toMatchObject({ errorCode: 'CLOSED' });
+    await first;
+  });
+
+  it('publishes after replacing a backpressured channel without waiting for its drain', async () => {
+    await setup(connection as unknown as ChannelModel);
+    writeOk = false;
+    const first = producer.publish('ex', 'key', { n: 1 });
+    const oldChannel = channel;
+    await vi.waitFor(() => expect(oldChannel.publish).toHaveBeenCalledTimes(1));
+    const waiting = producer.publish('ex', 'key', { n: 2 });
+    channel = Object.assign(new EventEmitter(), {
+      publish: vi.fn((_e, _k, _c, _o, callback: (error: Error | null) => void) => {
+        callback(null);
+        return true;
+      }),
+      assertExchange: vi.fn().mockResolvedValue({}),
+      assertQueue: vi.fn().mockResolvedValue({}),
+      bindQueue: vi.fn().mockResolvedValue({}),
+      close: vi.fn().mockResolvedValue(undefined),
+      off: vi.fn(),
+    });
+    connection.createConfirmChannel = async () => channel;
+    await setup(connection as unknown as ChannelModel);
+    await expect(waiting).rejects.toMatchObject({ errorCode: 'CLOSED' });
+    await first;
+    await expect(producer.publish('ex', 'key', { n: 3 })).resolves.toBeUndefined();
+    expect(channel.publish).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects in-flight publications when the channel closes', async () => {
     await setup(connection as unknown as ChannelModel);
     channel.publish.mockImplementation(() => true);

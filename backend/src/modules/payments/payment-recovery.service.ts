@@ -116,6 +116,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
             workerId: this.worker.workerId,
             batchSize: stale.length,
           });
+          let recovered = 0;
           await withSpan(SPAN_RECOVERY_PAYMENT, async (span) => {
             setWorkerRole('recovery');
             span.setAttributes({
@@ -123,9 +124,13 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
               'recovery.item_count': stale.length,
               'recovery.outcome': 'recovered',
             });
-            await Promise.all(stale.map((payment) => this.worker.processPendingRecovery(payment.paymentId, payment.orderId)));
+            for (let index = 0; index < stale.length && !this.lifecycle.isShuttingDown; index += this.settings.recoveryConcurrency) {
+              const wave = stale.slice(index, index + this.settings.recoveryConcurrency);
+              await Promise.all(wave.map((payment) => this.worker.processPendingRecovery(payment.paymentId, payment.orderId)));
+              recovered += wave.length;
+            }
           });
-          this.metrics?.recordRecoveryItem('payment_pending', 'recovered', stale.length);
+          if (recovered > 0) this.metrics?.recordRecoveryItem('payment_pending', 'recovered', recovered);
         }
       }
       this.metrics?.recordRecoveryRun('payment', 'success', elapsedSeconds(started));

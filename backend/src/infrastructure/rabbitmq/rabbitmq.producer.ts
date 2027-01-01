@@ -48,8 +48,7 @@ export class RabbitmqProducer implements OnModuleDestroy {
   private channel?: ConfirmChannel;
   private stopping = false;
   private replacing = false;
-  private backpressured = false;
-  private drainWait?: Promise<void>;
+  private drainWait?: { channel: ConfirmChannel; promise: Promise<void>; settle: () => void };
   private readonly pending = new Map<string, PendingPublish>();
 
   constructor(
@@ -62,6 +61,7 @@ export class RabbitmqProducer implements OnModuleDestroy {
       try {
         const previous = this.channel;
         this.channel = undefined;
+        this.clearDrainWait(previous);
         if (previous) await previous.close().catch(() => undefined);
         const channel = await connection.createConfirmChannel();
         await this.declareTopology(channel);
@@ -221,6 +221,7 @@ export class RabbitmqProducer implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
+    this.clearDrainWait(this.channel);
     this.rejectAll(new RabbitmqPublishError('RabbitMQ producer is shutting down', 'CLOSED'));
     const channel = this.channel;
     this.channel = undefined;
@@ -240,10 +241,11 @@ export class RabbitmqProducer implements OnModuleDestroy {
   private attachChannel(channel: ConfirmChannel, connection: { close: () => Promise<void> }): void {
     channel.on('return', (message: Message) => this.handleReturn(message));
     channel.on('drain', () => {
-      this.backpressured = false;
+      this.clearDrainWait(channel);
     });
     channel.on('error', (error) => this.logger.error(`Producer channel error: ${describeError(error)}`));
     channel.on('close', () => {
+      this.clearDrainWait(channel);
       if (this.channel === channel) {
         this.channel = undefined;
       }
@@ -279,24 +281,27 @@ export class RabbitmqProducer implements OnModuleDestroy {
   }
 
   private markBackpressured(channel: ConfirmChannel): void {
-    if (this.backpressured) return;
-    this.backpressured = true;
-    this.drainWait = new Promise<void>((resolve) => {
-      const onDrain = () => {
-        this.backpressured = false;
-        resolve();
-      };
-      channel.once('drain', onDrain);
-    });
+    if (this.drainWait?.channel === channel) return;
+    let settle!: () => void;
+    const promise = new Promise<void>((resolve) => { settle = resolve; });
+    this.drainWait = { channel, promise, settle };
+  }
+
+  private clearDrainWait(channel?: ConfirmChannel): void {
+    if (!channel || this.drainWait?.channel !== channel) return;
+    const pending = this.drainWait;
+    this.drainWait = undefined;
+    pending.settle();
   }
 
   private async waitForDrain(channel: ConfirmChannel): Promise<void> {
-    if (!this.backpressured || !this.drainWait) return;
+    const drainWait = this.drainWait;
+    if (!drainWait || drainWait.channel !== channel) return;
     const timeoutMs = this.config.getOrThrow<number>('outbox.publishConfirmTimeoutMs');
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        this.drainWait,
+        drainWait.promise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new RabbitmqPublishError('Timed out waiting for RabbitMQ drain', 'DRAIN_TIMEOUT'));

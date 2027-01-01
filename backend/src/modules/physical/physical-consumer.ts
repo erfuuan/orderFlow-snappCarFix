@@ -88,12 +88,15 @@ export class PhysicalConsumer implements OnModuleInit, OnModuleDestroy {
       receivedFields: (envelope) => ({ orderId: envelope.payload.orderId, orderItemId: envelope.payload.orderItemId, productType: 'PHYSICAL' }),
       retryHeader: FULFILLMENT_RETRY_COUNT_HEADER, retryMax: this.settings.transportMaxRetries,
       retryDelayMs: this.settings.transportRetryDelayMs,
-      retryExchange: ORDERFLOW_RETRY_EXCHANGE, retryRoutingKey: FULFILLMENT_PHYSICAL_RETRY_ROUTING_KEY,
-      deadExchange: ORDERFLOW_DLX_EXCHANGE, deadRoutingKey: FULFILLMENT_PHYSICAL_DEAD_ROUTING_KEY,
-      failureClassHeader: FULFILLMENT_FAILURE_CLASS_HEADER, failureAtHeader: FULFILLMENT_FAILURE_AT_HEADER,
-      originalExchangeHeader: FULFILLMENT_ORIGINAL_EXCHANGE_HEADER,
-      originalRoutingKeyHeader: FULFILLMENT_ORIGINAL_ROUTING_KEY_HEADER,
-      originalExchange: ORDERFLOW_EVENTS_EXCHANGE, originalRoutingKey: FULFILLMENT_PHYSICAL_ROUTING_KEY,
+      routes: {
+        retryExchange: ORDERFLOW_RETRY_EXCHANGE, retryRoutingKey: FULFILLMENT_PHYSICAL_RETRY_ROUTING_KEY,
+        deadExchange: ORDERFLOW_DLX_EXCHANGE, deadRoutingKey: FULFILLMENT_PHYSICAL_DEAD_ROUTING_KEY,
+        originalExchange: ORDERFLOW_EVENTS_EXCHANGE, originalRoutingKey: FULFILLMENT_PHYSICAL_ROUTING_KEY,
+      },
+      headers: {
+        failureClass: FULFILLMENT_FAILURE_CLASS_HEADER, failureAt: FULFILLMENT_FAILURE_AT_HEADER,
+        originalExchange: FULFILLMENT_ORIGINAL_EXCHANGE_HEADER, originalRoutingKey: FULFILLMENT_ORIGINAL_ROUTING_KEY_HEADER,
+      },
       classify: (error) => error instanceof PermanentFulfillmentMessageError ? error.errorCode : 'PERMANENT_FAILURE',
       messages: {
         handlerFailed: 'Physical consumer handler failed',

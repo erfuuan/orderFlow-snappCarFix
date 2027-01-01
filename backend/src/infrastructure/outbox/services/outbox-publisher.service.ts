@@ -89,10 +89,6 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
     await this.lifecycle.run(() => this.processBatch());
   }
 
-  getMetrics(): OutboxMetrics & { workerId: string } {
-    return { workerId: this.workerId, ...this.metrics };
-  }
-
   async onModuleDestroy(): Promise<void> {
     this.lifecycle.beginShutdown();
     if (this.schedulerRegistry.doesExist('cron', OUTBOX_PUBLISHER_CRON_NAME)) {

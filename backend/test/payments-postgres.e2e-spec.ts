@@ -9,6 +9,7 @@ import { OrderEventsService } from '../src/modules/order-events/order-events.ser
 import { PaymentProviderService } from '../src/modules/payments/payment-provider.service.js';
 import { PaymentWorkerService } from '../src/modules/payments/payment-worker.service.js';
 import { PaymentsService } from '../src/modules/payments/payments.service.js';
+import { FULFILLMENT_EVENT_BY_PRODUCT_TYPE, OUTBOX_AGGREGATE_ORDER_ITEM } from '../src/modules/payments/payment.constants.js';
 
 const LEASE_MS = 60_000;
 
@@ -289,16 +290,37 @@ describe('Payment PostgreSQL processing (e2e)', () => {
     expect(await prisma.outboxEvent.count({ where: { aggregateId: { in: order.orderItems.map((item) => item.id) } } })).toBe(1);
   });
 
+  it('preserves an existing fulfillment event and batches missing events for a large order', async () => {
+    const { order, payment } = await createFixture(40);
+    const firstItem = order.orderItems[0];
+    const existingId = randomUUID();
+    await prisma.outboxEvent.create({ data: {
+      eventId: existingId,
+      eventType: FULFILLMENT_EVENT_BY_PRODUCT_TYPE[firstItem.productType],
+      aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
+      aggregateId: firstItem.id,
+      payload: { orderId: order.id, orderItemId: firstItem.id, expectedAttempts: 0 },
+    } });
+    const claim = await payments.claimForCharge({ paymentId: payment.id, orderId: order.id,
+      leaseDurationMs: LEASE_MS, maxAttempts: 5, correlationId: order.id });
+    expect(claim.kind).toBe('claimed');
+    if (claim.kind !== 'claimed') return;
+    expect(await payments.finalizeSuccess({ paymentId: payment.id, orderId: order.id,
+      processingToken: claim.claimed.processingToken, correlationId: order.id })).toBe('finalized');
+    const events = await prisma.outboxEvent.findMany({ where: { aggregateId: { in: order.orderItems.map((item) => item.id) } } });
+    expect(events).toHaveLength(40);
+    expect(events.find((event) => event.aggregateId === firstItem.id)?.eventId).toBe(existingId);
+    expect(events.every((event) => (event.payload as { orderId?: string }).orderId === order.id)).toBe(true);
+  });
+
   it('rolls back a failed success finalization and leaves the payment recoverable', async () => {
     const ids = await findReference('SUCCEEDED');
     const { order, payment } = await createOwnedFixture(ids.orderId, ids.reference, 2);
     const outbox = moduleRef.get(OutboxService);
-    const original = outbox.insert.bind(outbox);
-    let inserts = 0;
-    const spy = vi.spyOn(outbox, 'insert').mockImplementation(async (input, tx) => {
-      inserts += 1;
-      if (inserts === 2) throw new Error('injected fulfillment failure');
-      return original(input, tx);
+    const original = outbox.insertMany.bind(outbox);
+    const spy = vi.spyOn(outbox, 'insertMany').mockImplementation(async (inputs, tx) => {
+      await original(inputs, tx);
+      throw new Error('injected fulfillment failure');
     });
     const envelope = {
       messageId: randomUUID(),

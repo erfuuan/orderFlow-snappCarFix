@@ -66,6 +66,10 @@ export type ChargeClaimResult =
 
 export type FinalizeResult = 'finalized' | 'ownership-lost' | 'already-terminal';
 
+function isTerminalPayment(status: PaymentStatus): boolean {
+  return status === PaymentStatus.SUCCEEDED || status === PaymentStatus.FAILED || status === PaymentStatus.CANCELLED;
+}
+
 type LockedPayment = {
   id: string;
   order_id: string;
@@ -362,9 +366,7 @@ export class PaymentsService {
       const outcome = await this.prisma.$transaction(async (tx) => {
         const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
         if (!locked) return 'ownership-lost';
-        if (locked.payment.status === PaymentStatus.SUCCEEDED) return 'already-terminal';
-        if (locked.payment.status === PaymentStatus.FAILED) return 'already-terminal';
-        if (locked.payment.status === PaymentStatus.CANCELLED) return 'already-terminal';
+        if (isTerminalPayment(locked.payment.status)) return 'already-terminal';
         if (locked.order.status === OrderStatus.CANCELLED) return 'already-terminal';
 
         const updated = await tx.$executeRaw`
@@ -407,31 +409,30 @@ export class PaymentsService {
           where: { orderId: input.orderId },
           select: { id: true, productType: true, status: true },
         });
+        const existing = await tx.outboxEvent.findMany({
+          where: {
+            aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
+            aggregateId: { in: items.map((item) => item.id) },
+          },
+          select: { aggregateId: true, eventType: true },
+        });
+        const existingKeys = new Set(existing.map((event) => `${event.aggregateId}:${event.eventType}`));
+        const missingEvents = [];
         for (const item of items) {
           if (item.status !== OrderItemStatus.PENDING) {
             throw new Error(`Order item ${item.id} is ${item.status} and cannot start fulfillment`);
           }
           const eventType = FULFILLMENT_EVENT_BY_PRODUCT_TYPE[item.productType];
-          const existing = await tx.outboxEvent.findFirst({
-            where: {
-              aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
-              aggregateId: item.id,
-              eventType,
-            },
-            select: { id: true },
+          if (existingKeys.has(`${item.id}:${eventType}`)) continue;
+          missingEvents.push({
+            eventId: randomUUID(),
+            eventType,
+            aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
+            aggregateId: item.id,
+            payload: { orderId: input.orderId, orderItemId: item.id, expectedAttempts: 0 },
           });
-          if (existing) continue;
-          await this.outbox.insert(
-            {
-              eventId: randomUUID(),
-              eventType,
-              aggregateType: OUTBOX_AGGREGATE_ORDER_ITEM,
-              aggregateId: item.id,
-              payload: { orderId: input.orderId, orderItemId: item.id, expectedAttempts: 0 },
-            },
-            tx,
-          );
         }
+        if (missingEvents.length > 0) await this.outbox.insertMany(missingEvents, tx);
 
         if (input.messageId) await this.insertProcessedMessage(tx, input.messageId);
         return 'finalized';
@@ -462,12 +463,7 @@ export class PaymentsService {
       const outcome = await this.prisma.$transaction(async (tx) => {
         const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
         if (!locked) return 'ownership-lost';
-        if (
-          locked.payment.status === PaymentStatus.SUCCEEDED ||
-          locked.payment.status === PaymentStatus.FAILED ||
-          locked.payment.status === PaymentStatus.CANCELLED ||
-          locked.order.status === OrderStatus.CANCELLED
-        ) {
+        if (isTerminalPayment(locked.payment.status) || locked.order.status === OrderStatus.CANCELLED) {
           return 'already-terminal';
         }
 
@@ -555,12 +551,7 @@ export class PaymentsService {
     const outcome = await this.prisma.$transaction(async (tx) => {
       const locked = await this.lockOrderAndPayment(tx, input.orderId, input.paymentId);
       if (!locked) return 'ownership-lost';
-      if (
-        locked.payment.status === PaymentStatus.SUCCEEDED ||
-        locked.payment.status === PaymentStatus.FAILED ||
-        locked.payment.status === PaymentStatus.CANCELLED ||
-        locked.order.status === OrderStatus.CANCELLED
-      ) {
+        if (isTerminalPayment(locked.payment.status) || locked.order.status === OrderStatus.CANCELLED) {
         return 'already-terminal';
       }
 
