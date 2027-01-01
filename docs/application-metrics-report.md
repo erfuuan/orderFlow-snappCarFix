@@ -20,7 +20,7 @@ flowchart LR
     Rec["recovery worker"]
   end
 
-  subgraph mon["orderflow-monitoring"]
+  subgraph mon["Monitoring stack"]
     Prom["Prometheus :9090"]
     Graf["Grafana :3002"]
   end

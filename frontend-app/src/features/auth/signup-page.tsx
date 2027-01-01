@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2, Phone, User } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   AuthFormError,
@@ -41,6 +41,7 @@ export function SignupPage() {
     resolver: zodResolver(schema),
     defaultValues: { firstName: "", lastName: "", phone: "", password: "" },
   });
+  const password = useWatch({ control: form.control, name: "password" });
 
   const submitting = form.formState.isSubmitting || success;
 
@@ -91,7 +92,7 @@ export function SignupPage() {
           id="password"
           label={t("password")}
           placeholder={t("password")}
-          value={form.watch("password")}
+          value={password}
           onChange={(value) => form.setValue("password", value, { shouldValidate: true })}
           error={form.formState.errors.password?.message}
           autoComplete="new-password"

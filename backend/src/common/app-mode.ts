@@ -48,7 +48,7 @@ function collectRuntimeFlags(): string[] {
 
 /**
  * Resolves the process mode from CLI / npm flags.
- * With no explicit mode, default to the complete API + worker process.
+ * With no explicit mode, default to the API-only process.
  * `--all` starts the HTTP API and every worker, including physical consumption and recovery.
  * `--worker` starts every worker in one process without the HTTP API.
  * Several worker flags may be combined; `--all`, `--backend` and `--worker` must stand alone.
@@ -62,7 +62,7 @@ export function getAppMode(args: string[] = collectRuntimeFlags()): AppMode {
   }
 
   if (flags.length === 0) {
-    return { backend: true, workers: [...ALL_WORKERS] };
+    return { backend: true, workers: [] };
   }
 
   for (const exclusive of ['--all', '--backend', '--worker']) {

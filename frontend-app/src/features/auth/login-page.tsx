@@ -5,7 +5,7 @@ import { Loader2, Phone } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   AuthFormError,
@@ -39,6 +39,7 @@ export function LoginPage() {
     resolver: zodResolver(schema),
     defaultValues: { phone: "", password: "" },
   });
+  const password = useWatch({ control: form.control, name: "password" });
 
   return (
     <AuthLayout title={t("loginTitle")} description={t("loginDescription")}>
@@ -68,7 +69,7 @@ export function LoginPage() {
           id="password"
           label={t("password")}
           placeholder={t("password")}
-          value={form.watch("password")}
+          value={password}
           onChange={(value) => form.setValue("password", value, { shouldValidate: true })}
           error={form.formState.errors.password?.message}
           autoComplete="current-password"

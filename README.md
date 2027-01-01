@@ -42,7 +42,7 @@ Monetary values are stored as PostgreSQL `BIGINT` amounts in whole Iranian Toman
 
 ## Getting started
 
-You need Node.js 22.12+ (see `.nvmrc`) and Docker with Docker Compose v2.
+You need Node.js 22.22.3 (see `.nvmrc`) and Docker with Docker Compose v2. The backend and frontend images use the same pinned Node.js 22.22.3 runtime.
 
 ```bash
 npm run install:all
@@ -110,11 +110,13 @@ The destructive seed reset is disabled by default. To use it against a local bac
 
 ### Run everything in Docker
 
-Infrastructure must already be healthy (`infra:up`). The application Compose file joins the external `orderflow-network` and does not start PostgreSQL, Redis or RabbitMQ itself. After migrations are applied, start the API and each worker in its own container:
+Infrastructure must already be healthy (`infra:up`). The application Compose file joins the shared external `orderflow-network` and does not start PostgreSQL, Redis or RabbitMQ itself. After migrations are applied, start the API and each worker in its own container:
 
 ```bash
 npm run app:up
 ```
+
+All Docker Compose projects (`deploy/infra`, `deploy/apps` and `deploy/monitoring`) attach every container to the single external network `orderflow-network`. `infra:up`, `app:up` and `monitoring:up` create that network automatically when it is missing. Service names remain resolvable on the shared network (for example `postgres`, `redis`, `rabbitmq`, `backend`, `worker-payment`, `prometheus` and `jaeger`), so Prometheus scraping and inter-service communication use the same DNS names as before. Existing host port mappings are unchanged.
 
 ## Process modes
 
@@ -130,9 +132,10 @@ npm run app:up
 | `--worker-outbox` | Outbox relay worker |
 | `--worker-recovery` | Recovery worker. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. |
 
-A process-mode flag is required. Omitting flags does not start consumers. Worker-only modes do not start the business HTTP API. Each process still exposes a dedicated Prometheus `/metrics` listener. Several worker flags can be combined. `--all`, `--backend` and `--worker` must be used alone, and unknown flags stop startup.
+A process-mode flag is required by the backend script; the root `npm run dev:backend` command defaults to API-only. Worker-only modes do not start the business HTTP API. Each process still exposes a dedicated Prometheus `/metrics` listener. Several worker flags can be combined. `--all`, `--backend` and `--worker` must be used alone, and unknown flags stop startup.
 
 ```bash
+npm run dev:backend                 # API only (default)
 npm run dev:backend --backend
 npm run dev:backend --worker
 npm run dev:backend --all
@@ -142,6 +145,15 @@ npm run dev:backend --worker-digital
 npm run dev:backend --worker-subscription
 npm run dev:backend --worker-physical
 npm run dev:backend --worker-recovery
+```
+
+The development commands use the native NestJS CLI TypeScript watch builder
+with standard Node.js tracing preloads. Use npm's standard argument separator
+when forwarding additional application arguments: `npm run dev:backend -- --backend`.
+With `deleteOutDir: false`, concurrent instances avoid deleting each other's
+output, but the shared build output is not guaranteed to be race-free.
+
+```bash
 node backend/dist/main.js --worker-payment
 node backend/dist/main.js --worker-digital
 node backend/dist/main.js --worker-subscription
@@ -156,6 +168,7 @@ From the repository root:
 | Command | Description |
 | --- | --- |
 | `npm run install:all` | Install backend and frontend dependencies and generate the Prisma client |
+| `npm run network:ensure` | Create the shared `orderflow-network` if it is missing (idempotent) |
 | `npm run infra:init` | Prepare network, volumes and `.env` (idempotent) |
 | `npm run infra:up` / `infra:down` / `infra:restart` / `infra:logs` / `infra:status` / `infra:ps` / `infra:config` | Manage infrastructure containers (data is kept) |
 | `npm run dev:backend` | Start the API only in watch mode |
@@ -175,7 +188,7 @@ Inside `backend/`:
 
 | Command | Description |
 | --- | --- |
-| `npm run start:dev` | Watch mode. Requires an explicit process-mode flag. |
+| `npm run start:dev` | NestJS TypeScript watch mode. Requires an explicit process-mode flag. |
 | `npm run start:dev:worker-<name>` | Watch mode for one worker |
 | `npm run start -- <flag>` | Run the compiled build |
 | `npm run build` / `lint` / `typecheck` | Build and static checks |
@@ -355,7 +368,7 @@ docker exec orderflow-rabbitmq rabbitmqctl change_password orderflow '<new passw
 
 Monitoring is optional. OrderFlow runs without it. `infra:up` and `dev:all` do not start Prometheus, Grafana, the OpenTelemetry Collector or Jaeger.
 
-The stack lives in [`deploy/monitoring/`](deploy/monitoring/) and is independent of the application and data-store Compose files. All monitoring containers join the existing external `orderflow-network` and read ports and Grafana credentials from the root `.env`.
+The stack lives in [`deploy/monitoring/`](deploy/monitoring/) and is managed as a separate Compose project, independent of the application and data-store Compose projects. All monitoring containers join the single shared external `orderflow-network` (created automatically by `monitoring:up`, `infra:up` or `app:up` when missing) and read ports and Grafana credentials from the root `.env`. There is no separate monitoring network.
 
 | Service | Role | URL |
 | --- | --- | --- |
@@ -481,7 +494,7 @@ Grafana loads four operational dashboards from [`deploy/monitoring/grafana/dashb
 
 These dashboards show operational rates, errors, latency, queue depth, worker outcomes and process resources. They are not a financial ledger. PostgreSQL remains the source of truth for orders, payments and inventory. The Persian RTL application at [`http://localhost:3001`](http://localhost:3001) is the customer-facing demonstration dashboard and is separate from these Grafana views.
 
-`$job` lists currently healthy OrderFlow scrape jobs, so a local `--all` or `--worker` process, optional standalone workers, and a split Docker deployment can use the same JSON. `$vhost` defaults to `/` so isolated test vhosts are not mixed into development queue totals. See [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md).
+`$job` lists currently healthy OrderFlow scrape jobs, so a local `--all` or `--worker` process, optional standalone workers, and a split Docker deployment can use the same JSON. RabbitMQ monitoring uses only the default vhost `/`; test isolation uses run-scoped queue and exchange names. See [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md).
 
 | Variable | Default |
 | --- | --- |
@@ -528,8 +541,8 @@ Arguments: `BASE_URL` (default `http://localhost:3000/api/v1`), optional `PHONE`
 
 ```bash
 # After starting an isolated API instance on port 3100 (see load-tests/README.md)
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:smoke
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:normal
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
 ```
 
 ## Project structure

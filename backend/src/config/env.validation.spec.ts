@@ -23,7 +23,6 @@ describe('validateEnv', () => {
       NODE_ENV: 'development',
       PORT: 3000,
       POSTGRES_PORT: 5432,
-      RABBITMQ_VHOST: '/',
       RABBITMQ_PREFETCH: 10,
       OUTBOX_BATCH_SIZE: 100,
       OUTBOX_PUBLISH_CONCURRENCY: 10,

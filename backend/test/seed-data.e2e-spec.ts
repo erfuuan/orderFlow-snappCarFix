@@ -46,19 +46,21 @@ describe('Seed data API (e2e)', () => {
 
   it('is public, bounded, additive, and fills all 14 tables through business workflows', async () => {
     await http().get('/api/v1/customers').expect(401);
-    await http().post('/api/v1/seed-data').send({ customers: 99 }).expect(400);
+    await http().post('/api/v1/seed-data').send({ customers: 101 }).expect(400);
 
     const existing = await prisma.customer.create({
       data: { firstName: 'موجود', lastName: 'پایدار', phone: uniquePhone() },
     });
     const beforeCustomers = await prisma.customer.count();
 
-    const created = await http().post('/api/v1/seed-data').send({ customers: 3, products: 3, orders: 4 }).expect(201);
-    expect(created.body.requested).toEqual({ customers: 3, products: 3, orders: 4 });
-    expect(created.body.created.customers).toBe(3);
-    expect(created.body.created.products).toBe(3);
-    expect(created.body.created.orders).toBe(4);
-    expect(created.body.totals.customers).toBe(beforeCustomers + 3);
+    const started = await http().post('/api/v1/seed-data').send({ customers: 3, products: 3, orders: 4 }).expect(202);
+    expect(started.body.status).toBe('started');
+    const created = await waitForSeedResult(http);
+    expect(created.requested).toEqual({ customers: 3, products: 3, orders: 4 });
+    expect(created.created.customers).toBe(3);
+    expect(created.created.products).toBe(3);
+    expect(created.created.orders).toBe(4);
+    expect(created.totals.customers).toBe(beforeCustomers + 3);
 
     const preserved = await prisma.customer.findUnique({ where: { id: existing.id } });
     expect(preserved?.firstName).toBe('موجود');
@@ -83,8 +85,10 @@ describe('Seed data API (e2e)', () => {
       expect(count, table).toBeGreaterThan(0);
     }
 
-    const second = await http().post('/api/v1/seed-data').send({ customers: 1, products: 3, orders: 1 }).expect(201);
-    expect(second.body.totals.customers).toBeGreaterThan(created.body.totals.customers);
+    const secondStarted = await http().post('/api/v1/seed-data').send({ customers: 1, products: 3, orders: 1 }).expect(202);
+    expect(secondStarted.body.status).toBe('started');
+    const second = await waitForSeedResult(http);
+    expect(second.totals.customers).toBeGreaterThan(created.totals.customers);
     expect(await prisma.customer.findUnique({ where: { id: existing.id } })).not.toBeNull();
   }, 60_000);
 
@@ -93,10 +97,23 @@ describe('Seed data API (e2e)', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     const second = await http().post('/api/v1/seed-data').send({ customers: 1, products: 3, orders: 1 });
     const firstResult = await first;
-    expect([firstResult.status, second.status]).toEqual(expect.arrayContaining([201, 409]));
+    expect([firstResult.status, second.status]).toEqual(expect.arrayContaining([202, 409]));
     expect(firstResult.status).not.toBe(second.status);
   }, 60_000);
 });
+
+async function waitForSeedResult(http: () => ReturnType<typeof request>): Promise<{
+  requested: { customers: number; products: number; orders: number };
+  created: { customers: number; products: number; orders: number };
+  totals: { customers: number };
+}> {
+  for (let attempt = 0; attempt < 240; attempt += 1) {
+    const response = await http().get('/api/v1/seed-data/status').expect(200);
+    if (!response.body.running && response.body.lastResult) return response.body.lastResult;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('Seed data generation did not complete within the test timeout');
+}
 
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];

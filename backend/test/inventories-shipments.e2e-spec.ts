@@ -67,7 +67,7 @@ describe('Inventory and shipment APIs (e2e)', () => {
     const list = await http().get('/api/v1/shipments').query({ page: 1, limit: 20 });
     expect(list.status).toBe(200);
     expect(list.body).toEqual(expect.objectContaining({ data: expect.any(Array), meta: expect.any(Object) }));
-    const missing = await http().get('/api/v1/shipments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const missing = await http().get(`/api/v1/shipments/${randomUUID()}`);
     expect(missing.status).toBe(404);
   });
 });

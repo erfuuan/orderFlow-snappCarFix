@@ -14,8 +14,8 @@ fi
 if docker network inspect "$NETWORK" >/dev/null 2>&1; then
   echo "Network $NETWORK already exists"
 else
-  # Compose creates the network with project labels. An unlabeled network blocks infra:up.
-  echo "Network $NETWORK is absent; Docker Compose will create it"
+  docker network create "$NETWORK" >/dev/null
+  echo "Created network $NETWORK"
 fi
 
 for volume in "${VOLUMES[@]}"; do

@@ -4,7 +4,7 @@ This report describes the Phase 1 monitoring and observability infrastructure ad
 
 ## Architecture
 
-Monitoring is a separate Compose project named `orderflow-monitoring`. It joins the existing external `orderflow-network` and does not start PostgreSQL, Redis, RabbitMQ, the API, workers, or the frontend.
+Monitoring runs as a separate Compose project. It joins the single shared external `orderflow-network` and does not start PostgreSQL, Redis, RabbitMQ, the API, workers, or the frontend.
 
 ```mermaid
 flowchart LR
@@ -84,7 +84,7 @@ Jaeger OTLP ports 4317 and 4318 are not published to the host. The host OTLP por
 
 ## Docker networking and service discovery
 
-All monitoring services attach to the existing external network `orderflow-network`. Compose service names become DNS names on that network:
+All monitoring services attach to the single shared external network `orderflow-network`. The same network is used by the infrastructure and application Compose projects; there is no separate monitoring network. `infra:up`, `app:up` and `monitoring:up` create `orderflow-network` automatically if it is missing. Compose service names become DNS names on that network:
 
 - `prometheus:9090`
 - `jaeger:16686` and `jaeger:4317`
@@ -195,7 +195,7 @@ npm run monitoring:up
 npm run monitoring:ps
 ```
 
-`monitoring:config` rendered project `orderflow-monitoring`, the four pinned images, host binds on `127.0.0.1`, the external network, and the two named volumes.
+`monitoring:config` rendered the monitoring Compose project, the four pinned images, host binds on `127.0.0.1`, the shared external `orderflow-network`, and the two named volumes.
 
 After `monitoring:up`, `monitoring:ps` showed:
 

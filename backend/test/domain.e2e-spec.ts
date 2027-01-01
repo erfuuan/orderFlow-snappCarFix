@@ -40,7 +40,7 @@ describe('Customers, products and orders (e2e)', () => {
     expect(created.body.phone).toBe(phone);
 
     await http().post('/api/v1/customers').send({ firstName: 'مشتری', lastName: 'تکراری', phone }).expect(409);
-    await http().get('/api/v1/customers/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').expect(404);
+    await http().get(`/api/v1/customers/${randomUUID()}`).expect(404);
 
     const list = await http().get('/api/v1/customers').query({ page: 1, limit: 5, search: phone }).expect(200);
     expect(list.body.meta).toMatchObject({ page: 1, limit: 5 });

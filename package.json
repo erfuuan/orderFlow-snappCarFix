@@ -4,7 +4,7 @@
   "private": true,
   "description": "OrderFlow - Distributed Order Processing System",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.22.3 <23"
   },
   "scripts": {
     "install:backend": "npm install --prefix backend",
@@ -13,8 +13,9 @@
     "dev:frontend-app": "npm run dev --prefix frontend-app",
     "dev:all": "npm run dev:backend & npm run dev:frontend-app & wait",
     "build:frontend-app": "npm run build --prefix frontend-app",
+    "network:ensure": "docker network inspect orderflow-network >/dev/null 2>&1 || docker network create orderflow-network >/dev/null",
     "infra:init": "bash scripts/init-infra.sh",
-    "infra:up": "bash scripts/init-infra.sh && docker compose --env-file .env -f deploy/infra/docker-compose.yml up -d --wait",
+    "infra:up": "npm run network:ensure && bash scripts/init-infra.sh && docker compose --env-file .env -f deploy/infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose --env-file .env -f deploy/infra/docker-compose.yml down",
     "infra:restart": "docker compose --env-file .env -f deploy/infra/docker-compose.yml restart",
     "infra:logs": "docker compose --env-file .env -f deploy/infra/docker-compose.yml logs -f",
@@ -34,9 +35,9 @@
     "test:load:inventory": "k6 run load-tests/scenarios/inventory-concurrency.js",
     "test:load:e2e": "k6 run load-tests/scenarios/end-to-end.js",
     "db:seed": "npm run db:seed --prefix backend",
-    "app:up": "docker compose --env-file .env -f deploy/apps/docker-compose.yml up -d --build",
+    "app:up": "npm run network:ensure && docker compose --env-file .env -f deploy/apps/docker-compose.yml up -d --build",
     "app:down": "docker compose --env-file .env -f deploy/apps/docker-compose.yml down",
-    "monitoring:up": "docker compose --env-file .env -f deploy/monitoring/docker-compose.yml up -d",
+    "monitoring:up": "npm run network:ensure && docker compose --env-file .env -f deploy/monitoring/docker-compose.yml up -d",
     "monitoring:down": "docker compose --env-file .env -f deploy/monitoring/docker-compose.yml down",
     "monitoring:restart": "docker compose --env-file .env -f deploy/monitoring/docker-compose.yml restart",
     "monitoring:logs": "docker compose --env-file .env -f deploy/monitoring/docker-compose.yml logs -f",

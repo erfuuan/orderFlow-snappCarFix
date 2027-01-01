@@ -62,7 +62,7 @@ export async function apiRequest<T>(
         !window.location.pathname.startsWith("/signup") &&
         !window.location.pathname.startsWith("/forgot-password")
       ) {
-        window.location.assign("/login");
+        window.location.replace("/login");
       }
     }
     throw new ApiError(extractMessage(body, tStatic("errors.requestFailed", { status: response.status })), response.status, body);

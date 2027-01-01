@@ -488,7 +488,7 @@ Selected when running in Docker Compose with separate services. Prometheus uses 
 
 - Automatic discovery without restarting Prometheus: switching `MONITORING_MODE` between `local` and `docker` only requires a Prometheus restart to reload the configuration file. The Prometheus Docker service reads the config on startup; to switch modes at runtime, send SIGHUP or restart the Prometheus container.
 - Do not scrape the local and Docker files at the same time — they target different deployment topologies and may produce duplicate or conflicting series.
-- In Docker deployments, worker ports are not published to the host; Prometheus scrapes on the internal `orderflow-network`.
+- In Docker deployments, infrastructure, application and monitoring containers share the external `orderflow-network`, which `infra:up`, `app:up` and `monitoring:up` create automatically when missing. Worker ports are not published to the host; Prometheus scrapes on that network.
 - Local development uses `host.docker.internal:9100` so the host's Prometheus can reach processes running outside Docker.
 
 Monitoring mode is set via `MONITORING_MODE=${MONITORING_MODE:-docker}` in `deploy/monitoring/docker-compose.yml`. The `PROMETHEUS_PORT` (`9090`) and `GRAFANA_PORT` (`3002`) are also configurable through environment variables.

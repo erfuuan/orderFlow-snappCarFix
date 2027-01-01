@@ -5,20 +5,20 @@
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
-    "node": "^22.12.0 || >=24.0.0"
+    "node": ">=22.22.3 <23"
   },
   "scripts": {
     "build": "prisma generate && nest build",
     "start": "node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js dist/main.js",
-    "start:dev": "nest start --watch --no-shell --exec ./node-traced --",
-    "start:dev:all": "nest start --watch --no-shell --exec ./node-traced -- --all",
-    "start:dev:backend": "nest start --watch --no-shell --exec ./node-traced -- --backend",
-    "start:dev:worker-payment": "nest start --watch --no-shell --exec ./node-traced -- --worker-payment",
-    "start:dev:worker-digital": "nest start --watch --no-shell --exec ./node-traced -- --worker-digital",
-    "start:dev:worker-subscription": "nest start --watch --no-shell --exec ./node-traced -- --worker-subscription",
-    "start:dev:worker-physical": "nest start --watch --no-shell --exec ./node-traced -- --worker-physical",
-    "start:dev:worker-outbox": "nest start --watch --no-shell --exec ./node-traced -- --worker-outbox",
-    "start:dev:worker-recovery": "nest start --watch --no-shell --exec ./node-traced -- --worker-recovery",
+    "start:dev": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" --",
+    "start:dev:all": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --all",
+    "start:dev:backend": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --backend",
+    "start:dev:worker-payment": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-payment",
+    "start:dev:worker-digital": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-digital",
+    "start:dev:worker-subscription": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-subscription",
+    "start:dev:worker-physical": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-physical",
+    "start:dev:worker-outbox": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-outbox",
+    "start:dev:worker-recovery": "nest start --watch --exec \"node --experimental-loader @opentelemetry/instrumentation/hook.mjs --import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js\" -- --worker-recovery",
     "lint": "oxlint --type-aware --deny-warnings src/ test/ prisma.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -87,5 +87,18 @@
     "typescript": "~6.0.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@prisma/engines": true,
+    "argon2": true,
+    "esbuild": true,
+    "fsevents": true,
+    "prisma": true,
+    "@scarf/scarf": false,
+    "protobufjs": false
+  },
+  "overrides": {
+    "minimatch": "11.0.33",
+    "@types/pg": "8.23.1"
   }
 }

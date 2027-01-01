@@ -74,10 +74,9 @@ Color conventions and thresholds are demonstration values, not production SLOs. 
 | `$process` | all | `label_values(orderflow_postgres_pool_max_connections{job=~"$job"}, process)` |
 | `$route` | API Overview | `label_values(orderflow_http_requests_total{job=~"$job"}, route)` |
 | `$product_type` | Business Operations | custom: `DIGITAL`, `SUBSCRIPTION`, `PHYSICAL`, `fulfillment` |
-| `$vhost` | RabbitMQ & Workers | RabbitMQ per-object queue series; default `/` |
 | `$queue` | RabbitMQ & Workers | application queues on the selected vhost |
 
-All variables support multi-select and All. `$job` lists only currently healthy OrderFlow jobs, so historical Docker jobs that are down do not join local development traffic. RabbitMQ `$vhost` defaults to `/` so `orderflow-e2e` and `orderflow-dockerfix` stay out of the default view.
+All variables support multi-select and All where applicable. `$job` lists discovered OrderFlow jobs. RabbitMQ queries use only the default vhost `/`; test isolation uses namespaced queues and exchanges.
 
 Local scrape labels are `job="orderflow-local"` with `process="all"` on `:9100` and `process="physical"` on `:9104`. Docker scrape labels are `orderflow-backend` and `orderflow-workers` with per-service `process` values. The same JSON works for both because queries use `job=~"$job"` rather than hard-coded local instance names. RabbitMQ queries always use `job="rabbitmq-per-object"`.
 

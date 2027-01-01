@@ -233,7 +233,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(orderflow_rabbitmq_connection_up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "min(orderflow_rabbitmq_connection_up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -304,7 +304,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(orderflow_redis_connection_up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "min(orderflow_redis_connection_up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -372,7 +372,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(time() - process_start_time_seconds{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "min(time() - process_start_time_seconds{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -440,7 +440,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "count(up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"} == 1)",
+          "expr": "count(up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"} == 1)",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -623,7 +623,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (process, instance) (rate(process_cpu_seconds_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (process, instance) (rate(process_cpu_seconds_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -703,7 +703,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "process_resident_memory_bytes{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "process_resident_memory_bytes{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -783,7 +783,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_heap_size_used_bytes{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_heap_size_used_bytes{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -863,7 +863,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_heap_size_total_bytes{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_heap_size_total_bytes{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -941,7 +941,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_heap_size_used_bytes{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"} / nodejs_heap_size_total_bytes{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_heap_size_used_bytes{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"} / nodejs_heap_size_total_bytes{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": true,
           "legendFormat": "{{process}} {{instance}}",
@@ -1021,7 +1021,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_eventloop_lag_seconds{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_eventloop_lag_seconds{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} lag",
@@ -1034,7 +1034,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_eventloop_lag_p99_seconds{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_eventloop_lag_p99_seconds{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} p99",
@@ -1114,7 +1114,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (process, kind) (rate(nodejs_gc_duration_seconds_sum{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (process, kind) (rate(nodejs_gc_duration_seconds_sum{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{kind}}",
@@ -1194,7 +1194,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_active_handles_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_active_handles_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} handles",
@@ -1207,7 +1207,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "nodejs_active_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "nodejs_active_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} requests",
@@ -1287,7 +1287,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "changes(process_start_time_seconds{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__range])",
+          "expr": "changes(process_start_time_seconds{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__range])",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -1380,7 +1380,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "orderflow_postgres_pool_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "orderflow_postgres_pool_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} total",
@@ -1393,7 +1393,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "orderflow_postgres_pool_active_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "orderflow_postgres_pool_active_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} active",
@@ -1406,7 +1406,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "orderflow_postgres_pool_idle_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "orderflow_postgres_pool_idle_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} idle",
@@ -1477,7 +1477,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(orderflow_postgres_pool_waiting_requests{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "sum(orderflow_postgres_pool_waiting_requests{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1545,7 +1545,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(orderflow_postgres_pool_max_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "sum(orderflow_postgres_pool_max_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1620,7 +1620,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_postgres_pool_active_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"} / orderflow_postgres_pool_max_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "max(orderflow_postgres_pool_active_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"} / orderflow_postgres_pool_max_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1688,7 +1688,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(orderflow_postgres_pool_idle_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "sum(orderflow_postgres_pool_idle_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1766,7 +1766,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "orderflow_postgres_pool_active_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"} / orderflow_postgres_pool_max_connections{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "orderflow_postgres_pool_active_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"} / orderflow_postgres_pool_max_connections{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": true,
           "legendFormat": "{{process}} {{instance}}",
@@ -1850,7 +1850,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(orderflow_redis_connection_up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "min(orderflow_redis_connection_up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1930,7 +1930,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (operation, outcome) (rate(orderflow_redis_operations_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (operation, outcome) (rate(orderflow_redis_operations_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{operation}} {{outcome}}",
@@ -2010,7 +2010,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (operation) (rate(orderflow_redis_operations_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",outcome=\"failure\"}[$__rate_interval]))",
+          "expr": "sum by (operation) (rate(orderflow_redis_operations_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",outcome=\"failure\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{operation}}",
@@ -2090,7 +2090,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (operation, le) (rate(orderflow_redis_operation_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (operation, le) (rate(orderflow_redis_operation_duration_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{operation}}",
@@ -2201,7 +2201,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"hit\"}[$__rate_interval]))",
+          "expr": "sum(rate(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"hit\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "hit",
@@ -2214,7 +2214,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"miss\"}[$__rate_interval]))",
+          "expr": "sum(rate(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"miss\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "miss",
@@ -2282,7 +2282,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(sum(increase(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"hit\"}[$__range])) / ((sum(increase(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"hit\"}[$__range])) + sum(increase(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"miss\"}[$__range]))) > 0))",
+          "expr": "(sum(increase(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"hit\"}[$__range])) / ((sum(increase(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"hit\"}[$__range])) + sum(increase(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"miss\"}[$__range]))) > 0))",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2362,7 +2362,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(increase(orderflow_cache_requests_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",result=\"fallback\"}[$__rate_interval]))",
+          "expr": "sum(increase(orderflow_cache_requests_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",result=\"fallback\"}[$__range]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "fallback",
@@ -2442,7 +2442,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (outcome) (rate(orderflow_distributed_lock_attempts_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(orderflow_distributed_lock_attempts_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{outcome}}",
@@ -2522,7 +2522,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (outcome, le) (rate(orderflow_distributed_lock_acquisition_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (outcome, le) (rate(orderflow_distributed_lock_acquisition_duration_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{outcome}}",
@@ -2695,7 +2695,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "scrape_duration_seconds{job=~\"$job|prometheus|rabbitmq|rabbitmq-per-object\"}",
+          "expr": "scrape_duration_seconds{job=~\"${job:regex}|prometheus|rabbitmq|rabbitmq-per-object\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{job}} {{instance}}",
@@ -2775,7 +2775,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "scrape_samples_scraped{job=~\"$job|prometheus|rabbitmq|rabbitmq-per-object\"}",
+          "expr": "scrape_samples_scraped{job=~\"${job:regex}|prometheus|rabbitmq|rabbitmq-per-object\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{job}} {{instance}}",
@@ -2855,7 +2855,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "time() - max(orderflow_metrics_snapshot_timestamp_seconds{job=~\"$job\"})",
+          "expr": "time() - max(orderflow_metrics_snapshot_timestamp_seconds{job=~\"${job:regex}\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "seconds since snapshot",
@@ -2882,14 +2882,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "query_result(count by (job) (up{job=~\"orderflow-.*\"} == 1))",
+        "definition": "label_values(up{job=~\"orderflow-.*\"}, job)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Job",
         "multi": true,
         "name": "job",
         "options": [],
-        "query": "query_result(count by (job) (up{job=~\"orderflow-.*\"} == 1))",
+        "query": "label_values(up{job=~\"orderflow-.*\"}, job)",
         "refresh": 2,
         "regex": "/.*job=\"([^\"]+)\".*/",
         "skipUrlSync": false,
@@ -2903,14 +2904,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "query_result(up{job=~\"$job\"} == 1)",
+        "definition": "label_values(up{job=~\"$job\"}, instance)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Instance",
         "multi": true,
         "name": "instance",
         "options": [],
-        "query": "query_result(up{job=~\"$job\"} == 1)",
+        "query": "label_values(up{job=~\"$job\"}, instance)",
         "refresh": 2,
         "regex": "/.*instance=\"([^\"]+)\".*/",
         "skipUrlSync": false,
@@ -2924,14 +2926,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(orderflow_postgres_pool_max_connections{job=~\"$job\"}, process)",
+        "definition": "label_values(up{job=~\"$job\"}, process)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Process",
         "multi": true,
         "name": "process",
         "options": [],
-        "query": "label_values(orderflow_postgres_pool_max_connections{job=~\"$job\"}, process)",
+        "query": "label_values(up{job=~\"$job\"}, process)",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,

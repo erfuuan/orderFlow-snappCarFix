@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, Vazirmatn } from "next/font/google";
+import localFont from "next/font/local";
 import { Suspense, type ReactNode } from "react";
 import { AppShell } from "@/components/layout/app-shell";
 import { localeInitScript } from "@/i18n/locale";
@@ -7,14 +7,14 @@ import { AppProviders } from "@/providers/app-providers";
 import { LocaleBoundary } from "@/providers/locale-boundary";
 import "./globals.css";
 
-const vazirmatn = Vazirmatn({
-  subsets: ["arabic", "latin"],
+const vazirmatn = localFont({
+  src: "../fonts/vazirmatn-arabic.ttf",
   variable: "--font-vazirmatn",
   display: "swap",
 });
 
-const inter = Inter({
-  subsets: ["latin"],
+const inter = localFont({
+  src: "../fonts/inter-latin.ttf",
   variable: "--font-inter",
   display: "swap",
 });

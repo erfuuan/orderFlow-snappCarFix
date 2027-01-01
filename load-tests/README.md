@@ -5,7 +5,7 @@ Seven reproducible k6 scenarios covering API health, mixed traffic, capacity, sp
 ## Prerequisites
 
 - Docker infrastructure running (`npm run infra:up`) with PostgreSQL, Redis and RabbitMQ.
-- Built backend (`npm run build --prefix backend`) and a **dedicated isolated target** (see [Isolation](#isolation-required)).
+- Built backend (`npm run build --prefix backend`) and the running backend on port `3000`.
 - k6 v2.x, for example on macOS: `brew install k6` (verified with `k6 v2.4.0`).
 - No new application environment variables, no new tables/migrations, and no new npm dependencies are required by the suite.
 
@@ -24,49 +24,21 @@ Pass arguments with shell environment variables or k6's `-e` flag. Credentials a
 
 Authentication happens once in `setup()` and the access token is reused by every VU. If `PHONE` and `PASSWORD` are omitted, setup signs up a unique customer through `POST /auth/signup`. If they are provided, setup logs in and, only when the phone is not registered yet, creates that account once. No credentials are logged or written by the scripts.
 
-> The default `BASE_URL` is the development API. Only run the smoke check there if you accept that it creates test customers, products and orders. Run capacity/concurrency scenarios against an isolated instance only.
+> All scenarios target the shared API and create real data. Use unique test identifiers and run scenarios sequentially. Smoke performs one complete iteration so it stays below the configured order-create rate limit.
 
-## Isolation (required)
+## Shared environment
 
-Load tests create real customers, products, orders, payments, inventory reservations, shipments and outbox events through the public API. They never reset, truncate, seed-reset, flush, or modify credentials. Do not point non-smoke scenarios at the shared development database (`orderflow`), Redis DB `0`, or RabbitMQ vhost `/`.
+Load tests create real customers, products, orders, payments, inventory reservations, shipments and outbox events through the public API. They never reset, truncate, seed-reset, flush, or modify credentials. All scenarios use the main database `orderflow`, Redis DB `0`, RabbitMQ vhost `/`, and the running API on port `3000`. They generate unique identifiers and never reset shared data.
 
-This repository was validated against dedicated isolated resources (separate from both development and existing e2e fixtures):
+The suite uses the shared resources:
 
 | Resource | Isolated value used |
 | --- | --- |
-| PostgreSQL database | `orderflow_load` (created fresh, all migrations applied with `POSTGRES_DB=orderflow_load npm run prisma:deploy --prefix backend`) |
-| Redis logical DB | `2` |
-| RabbitMQ vhost | `orderflow-load` (permissions granted to the configured RabbitMQ user) |
-| Isolated API process | `--all` on `PORT=3100` with `--` single-process workers |
-| Metrics port | `9110` (`http://localhost:9110/metrics`) |
-
-Prepare the isolated resources from the repository root using credentials exported from the root `.env` (never commit them):
-
-```bash
-# 1. Dedicated PostgreSQL database and migrations
-docker exec orderflow-postgres psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE orderflow_load"
-POSTGRES_DB=orderflow_load npm run prisma:deploy --prefix backend
-
-# 2. Dedicated RabbitMQ vhost and permissions (management API)
-curl -u "$RABBITMQ_USER:$RABBITMQ_PASSWORD" -X PUT \
-  "http://localhost:15672/api/vhosts/orderflow-load" \
-  -H 'content-type: application/json' -d '{}'
-curl -u "$RABBITMQ_USER:$RABBITMQ_PASSWORD" -X PUT \
-  "http://localhost:15672/api/permissions/orderflow-load/$RABBITMQ_USER" \
-  -H 'content-type: application/json' \
-  -d '{"configure":".*","write":".*","read":".*"}'
-
-# 3. Build and start an isolated single-process API + workers instance on port 3100
-npm run build --prefix backend
-env PORT=3100 NODE_ENV=test \
-  POSTGRES_DB=orderflow_load REDIS_DB=2 RABBITMQ_VHOST=orderflow-load \
-  METRICS_PORT=9110 \
-  ORDER_CREATE_RATE_LIMIT=10000 AUTH_LOGIN_RATE_LIMIT=500 AUTH_SIGNUP_RATE_LIMIT=500 \
-  LOG_LEVEL=warn \
-  npm run start --prefix backend -- --all
-```
-
-Why the rate-limit overrides? Production defaults (`ORDER_CREATE_RATE_LIMIT=30` per 60 s per client IP, auth limits 10/5 per minute) would reject a 100-VU burst with HTTP 429 before the tested behavior can run. The isolated instance raises these limits in its process environment only; **no application default or repository `.env` was changed**. The simulator defaults (80% success / 15% failure / 5% timeout), reconciliation delays and outbox/worker settings remain unchanged. HTTP 429 responses are never treated as success: load/stress/spike/e2e count them in `rate_limited_responses` separately from unexpected errors (review that counter in results), idempotency and inventory have explicit zero-rate-limit thresholds, and smoke counts any non-2xx including 429 as an unexpected failure.
+| PostgreSQL database | `orderflow` |
+| Redis logical DB | `0` |
+| RabbitMQ vhost | `/` |
+| API process | existing `PORT=3000` backend |
+| Metrics port | existing backend metrics endpoint |
 
 No seed-data endpoint is called (and never with `clearExistingData: true`). Every scenario creates its own uniquely named customer, products and orders; previous runs' data does not need to be deleted. Never delete Docker volumes.
 
@@ -123,22 +95,22 @@ Thresholds are defined in each scenario's k6 `options` and are never relaxed dyn
 # Validate scripts without executing
 k6 inspect load-tests/scenarios/smoke.js
 
-# Smoke against the isolated instance
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:smoke
+# Smoke against the shared backend
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
 
 # Capacity scenarios (sequential, not concurrently)
-BASE_URL=http://localhost:3100/api/v1 VUS=50 DURATION=2m npm run test:load:normal
-BASE_URL=http://localhost:3100/api/v1 MAX_VUS=200 npm run test:load:stress
-BASE_URL=http://localhost:3100/api/v1 VUS=10 MAX_VUS=100 npm run test:load:spike
+BASE_URL=http://localhost:3000/api/v1 VUS=50 DURATION=2m npm run test:load:normal
+BASE_URL=http://localhost:3000/api/v1 MAX_VUS=200 npm run test:load:stress
+BASE_URL=http://localhost:3000/api/v1 VUS=10 MAX_VUS=100 npm run test:load:spike
 
 # Consistency/flow scenarios
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:idempotency
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:inventory
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:e2e
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:idempotency
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:inventory
+BASE_URL=http://localhost:3000/api/v1 npm run test:load:e2e
 
 # Optional: use an existing account and save a JSON summary outside version control
 mkdir -p load-tests/results
-BASE_URL=http://localhost:3100/api/v1 PHONE="09120000000" PASSWORD="..." \
+BASE_URL=http://localhost:3000/api/v1 PHONE="09120000000" PASSWORD="..." \
   k6 run --summary-export load-tests/results/smoke-summary.json \
   load-tests/scenarios/smoke.js
 ```
@@ -192,7 +164,7 @@ WHERE oe.aggregate_id IN (
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-With the isolated database accessed through Docker: `docker exec orderflow-postgres psql -U "$POSTGRES_USER" -d orderflow_load -c "<query>"`.
+With the isolated database accessed through Docker: `docker exec orderflow-postgres psql -U "$POSTGRES_USER" -d orderflow -c "<query>"`.
 
 Queue drain time can be derived from timestamps without modifying data:
 
@@ -217,7 +189,7 @@ FROM run_events;
 - Grafana: API Overview `http://localhost:3002/d/orderflow-api-overview`, RabbitMQ & Workers `http://localhost:3002/d/orderflow-rabbitmq-workers`, Business Operations `http://localhost:3002/d/orderflow-business-operations`, System Resources `http://localhost:3002/d/orderflow-system-resources`.
 - Prometheus: `http://localhost:9090`; Jaeger: `http://localhost:16686` (when tracing is enabled).
 
-In local monitoring mode Prometheus scrapes `host.docker.internal:9100` (the regular local `--all` process), not the isolated test instance on port `9110`. For an isolated run, collect application metrics directly from `http://localhost:9110/metrics` (for example with `curl`) and use SQL/DB timestamps for outbox/queue drain. The runtime Grafana dashboards still show RabbitMQ and Prometheus metrics; isolated-vhost queue panels are filtered by the `$vhost` variable (default `/`).
+In local monitoring mode Prometheus scrapes `host.docker.internal:9100` (the regular local `--all` process), not the isolated test instance on port `9110`. For an isolated run, collect application metrics directly from `http://localhost:9110/metrics` (for example with `curl`) and use SQL/DB timestamps for outbox/queue drain. The runtime Grafana dashboards show only the default RabbitMQ vhost `/`.
 
 ## Known limitations
 
@@ -225,7 +197,7 @@ In local monitoring mode Prometheus scrapes `host.docker.internal:9100` (the reg
 - Queue/outbox drain is not exposed as an HTTP endpoint; it is measured externally from `outbox_events` timestamps and `/metrics`, not inside a k6 threshold.
 - The validated runs used one `--all` process sharing a single Prisma connection pool (`POSTGRES_POOL_MAX=10`) across API and workers, on the same machine as k6 and Docker infrastructure. Split worker containers or separate hosts will produce different capacity numbers.
 - Expected payment outcomes are deterministic per `pay_<orderId>` reference; outcome mixes vary slightly between runs because order IDs are random.
-- The default 100-VU idempotency/inventory bursts assume `ORDER_CREATE_RATE_LIMIT` is raised on the isolated target; with production defaults the rate-limit thresholds will fail by design.
+- Heavy load profiles require temporarily raising the existing `ORDER_CREATE_RATE_LIMIT` and matching auth limits on the shared backend before startup (for example, `ORDER_CREATE_RATE_LIMIT=100`). Never disable rate limiting or weaken assertions; with production defaults, high-concurrency profiles are expected to receive 429 responses.
 - Summary exports contain an ephemeral access token; treat them as test artifacts and do not commit them.
 
 ## Validation report

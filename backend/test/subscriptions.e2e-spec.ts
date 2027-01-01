@@ -37,7 +37,8 @@ describe('Subscriptions API (e2e)', () => {
   });
 
   it('returns 404 for a missing subscription', async () => {
-    const response = await http().get('/api/v1/subscriptions/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const response = await http().get(`/api/v1/subscriptions/${randomUUID()}`);
     expect(response.status).toBe(404);
   });
 });
+import { randomUUID } from 'node:crypto';

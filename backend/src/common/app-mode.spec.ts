@@ -29,9 +29,9 @@ describe('app mode', () => {
     }
   });
 
-  it('defaults to API plus every worker when no mode is provided', () => {
+  it('defaults to API only when no mode is provided', () => {
     setArgs();
-    expect(getAppMode()).toEqual({ backend: true, workers });
+    expect(getAppMode()).toEqual({ backend: true, workers: [] });
   });
 
   it('enables every worker for --all', () => {

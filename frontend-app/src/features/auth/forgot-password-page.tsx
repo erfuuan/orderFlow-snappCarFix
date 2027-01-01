@@ -5,7 +5,7 @@ import { KeyRound, Loader2, Phone } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import {
   AuthFormError,
@@ -60,6 +60,8 @@ export function ForgotPasswordPage() {
     resolver: zodResolver(resetSchema),
     defaultValues: { otp: "", password: "", confirmPassword: "" },
   });
+  const resetPassword = useWatch({ control: resetForm.control, name: "password" });
+  const resetConfirmPassword = useWatch({ control: resetForm.control, name: "confirmPassword" });
 
   const resetSubmitting = resetForm.formState.isSubmitting || success === t("resetSuccess");
 
@@ -147,7 +149,7 @@ export function ForgotPasswordPage() {
             id="password"
             label={t("newPassword")}
             placeholder={t("newPassword")}
-            value={resetForm.watch("password")}
+            value={resetPassword}
             onChange={(value) => resetForm.setValue("password", value, { shouldValidate: true })}
             error={resetForm.formState.errors.password?.message}
             autoComplete="new-password"
@@ -156,7 +158,7 @@ export function ForgotPasswordPage() {
             id="confirmPassword"
             label={t("confirmPassword")}
             placeholder={t("confirmPassword")}
-            value={resetForm.watch("confirmPassword")}
+            value={resetConfirmPassword}
             onChange={(value) => resetForm.setValue("confirmPassword", value, { shouldValidate: true })}
             error={resetForm.formState.errors.confirmPassword?.message}
             autoComplete="new-password"

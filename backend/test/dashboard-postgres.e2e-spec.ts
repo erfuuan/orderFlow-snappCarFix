@@ -19,7 +19,7 @@ describe('Dashboard PostgreSQL aggregation (e2e)', () => {
       port: Number(process.env.POSTGRES_PORT ?? 5432),
       user: process.env.POSTGRES_USER ?? 'orderflow',
       password: process.env.POSTGRES_PASSWORD ?? 'orderflow',
-      database: process.env.POSTGRES_DB ?? 'orderflow_e2e',
+      database: process.env.POSTGRES_DB ?? 'orderflow',
     }),
   });
   const redis = {

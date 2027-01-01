@@ -66,6 +66,7 @@ services:
 networks:
   orderflow-network:
     name: orderflow-network
+    external: true
 
 volumes:
   postgres-data:

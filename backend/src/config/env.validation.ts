@@ -59,7 +59,6 @@ export const envSchema = z
     RABBITMQ_PORT: z.coerce.number().int().min(1).max(65535),
     RABBITMQ_USER: z.string().min(1),
     RABBITMQ_PASSWORD: z.string().min(1),
-    RABBITMQ_VHOST: z.string().min(1).default('/'),
     RABBITMQ_PREFETCH: z.coerce.number().int().min(1).max(65535).default(10),
     PAYMENT_CONSUMER_PREFETCH: z.coerce.number().int().min(1).max(65535).default(10),
     PAYMENT_PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5000),

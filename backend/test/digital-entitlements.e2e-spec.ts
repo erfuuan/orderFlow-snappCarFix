@@ -37,7 +37,8 @@ describe('Digital entitlements API (e2e)', () => {
   });
 
   it('returns 404 for a missing entitlement', async () => {
-    const response = await http().get('/api/v1/digital-entitlements/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const response = await http().get(`/api/v1/digital-entitlements/${randomUUID()}`);
     expect(response.status).toBe(404);
   });
 });
+import { randomUUID } from 'node:crypto';

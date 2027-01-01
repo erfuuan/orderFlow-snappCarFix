@@ -86,7 +86,6 @@ Created:
 - `backend/src/infrastructure/observe/tracing/tracing.sdk.ts`
 - `backend/src/infrastructure/observe/tracing/tracing.bootstrap.ts`
 - `backend/src/infrastructure/observe/tracing/tracing.lifecycle.ts`
-- `backend/node-traced`
 - `backend/src/infrastructure/observe/tracing/trace-context.spec.ts`
 - `backend/src/infrastructure/observe/tracing/tracing.service.spec.ts`
 - `backend/src/infrastructure/observe/tracing/tracing.sdk.spec.ts`
@@ -141,7 +140,7 @@ Startup therefore uses:
 2. `--import ./dist/infrastructure/observe/tracing/tracing.bootstrap.js`
 3. the existing `dist/main.js` entry point
 
-Local watch scripts run `backend/node-traced`, which spawns the same loader and bootstrap. Docker uses the same flags in the image `ENTRYPOINT`. `startTracing()` is idempotent, so `--all` still creates one SDK instance. `main.ts` also calls `startTracing()` as a fallback when a process is started without `--import`. That fallback cannot retrofit auto-instrumentation onto modules that already loaded.
+Local watch scripts pass the standard Node.js loader and bootstrap flags through NestJS CLI. Docker uses the same flags in the image `ENTRYPOINT`. `startTracing()` is idempotent, so `--all` still creates one SDK instance. `main.ts` also calls `startTracing()` as a fallback when a process is started without `--import`. That fallback cannot retrofit auto-instrumentation onto modules that already loaded.
 
 `TracingLifecycle` flushes and shuts the SDK down during NestJS application shutdown. Shutdown is bounded by `OTEL_BSP_EXPORT_TIMEOUT`.
 

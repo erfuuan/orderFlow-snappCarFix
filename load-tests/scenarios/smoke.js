@@ -1,7 +1,7 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate } from 'k6/metrics';
-import { BASE_URL, HTTP_THRESHOLDS, UNEXPECTED_ERROR_RATE, durationEnv } from '../config.js';
+import { BASE_URL, HTTP_THRESHOLDS, UNEXPECTED_ERROR_RATE } from '../config.js';
 import { authenticate, authHeaders } from '../helpers/auth.js';
 import { createCatalog, createOrder, safeJson, uniqueId } from '../helpers/orders.js';
 
@@ -9,7 +9,7 @@ const unexpectedErrorRate = new Rate('unexpected_error_rate');
 
 export const options = {
   vus: 1,
-  duration: durationEnv('DURATION', '30s'),
+  iterations: 1,
   thresholds: {
     ...HTTP_THRESHOLDS,
     unexpected_error_rate: [`rate<${UNEXPECTED_ERROR_RATE}`],

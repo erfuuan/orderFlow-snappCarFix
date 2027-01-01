@@ -162,7 +162,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rabbitmq_queue_messages_ready{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\",queue!~\".*\\\\.(retry|dlq)$\"})",
+          "expr": "sum(rabbitmq_queue_messages_ready{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\",queue!~\".*[.](retry|dlq)$\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -230,7 +230,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rabbitmq_queue_messages_unacked{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"})",
+          "expr": "sum(rabbitmq_queue_messages_unacked{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -301,7 +301,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\",queue=~\".*\\\\.dlq$\"})",
+          "expr": "sum(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\",queue=~\".*[.]dlq$\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -369,7 +369,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rabbitmq_queue_consumers{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\",queue!~\".*\\\\.(retry|dlq)$\"})",
+          "expr": "sum(rabbitmq_queue_consumers{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\",queue!~\".*[.](retry|dlq)$\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -437,7 +437,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(orderflow_rabbitmq_messages_received_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum(rate(orderflow_rabbitmq_messages_received_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -512,7 +512,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_oldest_pending_age_seconds{job=~\"$job\"})",
+          "expr": "max(orderflow_outbox_oldest_pending_age_seconds{job=~\"${job:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -605,7 +605,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}",
+          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -685,7 +685,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (queue) (rabbitmq_queue_messages_ready{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"})",
+          "expr": "sum by (queue) (rabbitmq_queue_messages_ready{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -765,7 +765,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (queue) (rabbitmq_queue_messages_unacked{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"})",
+          "expr": "sum by (queue) (rabbitmq_queue_messages_unacked{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -845,7 +845,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rabbitmq_queue_consumers{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}",
+          "expr": "rabbitmq_queue_consumers{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -925,7 +925,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(rabbitmq_queue_exchange_messages_published_total{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}[$__rate_interval]))",
+          "expr": "sum(rate(rabbitmq_queue_exchange_messages_published_total{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "published/s",
@@ -1005,7 +1005,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(rabbitmq_queue_messages_delivered_total{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}[$__rate_interval]))",
+          "expr": "sum(rate(rabbitmq_queue_messages_delivered_total{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "delivered/s",
@@ -1085,7 +1085,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\",queue=~\".*\\\\.retry$\"}",
+          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\",queue=~\".*[.]retry$\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -1181,7 +1181,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"$queue\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\",queue=~\".*\\\\.dlq$\"}",
+          "expr": "rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"${queue:regex}\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\",queue=~\".*[.]dlq$\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{queue}}",
@@ -1323,7 +1323,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(orderflow_rabbitmq_connection_up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "min(orderflow_rabbitmq_connection_up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1413,7 +1413,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "orderflow_rabbitmq_connection_up{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}",
+          "expr": "orderflow_rabbitmq_connection_up{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{process}} {{instance}}",
@@ -1506,7 +1506,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(orderflow_rabbitmq_messages_received_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(orderflow_rabbitmq_messages_received_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1586,7 +1586,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",disposition=\"ack\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",disposition=\"ack\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1666,7 +1666,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",disposition=\"retry\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",disposition=\"retry\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1746,7 +1746,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",disposition=\"dlq\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",disposition=\"dlq\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1826,7 +1826,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",disposition=\"requeue\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(orderflow_rabbitmq_message_dispositions_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",disposition=\"requeue\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1906,7 +1906,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (increase(orderflow_rabbitmq_duplicate_messages_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (increase(orderflow_rabbitmq_duplicate_messages_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -1986,7 +1986,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (worker, le) (rate(orderflow_rabbitmq_message_processing_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (worker, le) (rate(orderflow_rabbitmq_message_processing_duration_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{worker}}",
@@ -2066,7 +2066,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(orderflow_payment_active_jobs{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "sum(orderflow_payment_active_jobs{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "payment jobs",
@@ -2146,7 +2146,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (product_type) (orderflow_fulfillment_active_jobs{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"})",
+          "expr": "sum by (product_type) (orderflow_fulfillment_active_jobs{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{product_type}}",
@@ -2227,7 +2227,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_events{job=~\"$job\",status=\"PENDING\"})",
+          "expr": "max(orderflow_outbox_events{job=~\"${job:regex}\",status=\"PENDING\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2295,7 +2295,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_events{job=~\"$job\",status=\"PROCESSING\"})",
+          "expr": "max(orderflow_outbox_events{job=~\"${job:regex}\",status=\"PROCESSING\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2363,7 +2363,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_events{job=~\"$job\",status=\"PUBLISHED\"})",
+          "expr": "max(orderflow_outbox_events{job=~\"${job:regex}\",status=\"PUBLISHED\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2434,7 +2434,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_events{job=~\"$job\",status=\"FAILED\"})",
+          "expr": "max(orderflow_outbox_events{job=~\"${job:regex}\",status=\"FAILED\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2514,7 +2514,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (outcome) (rate(orderflow_outbox_publish_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(orderflow_outbox_publish_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{outcome}}",
@@ -2594,7 +2594,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(orderflow_outbox_publish_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",outcome=\"failure\"}[$__rate_interval]))",
+          "expr": "sum(rate(orderflow_outbox_publish_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",outcome=\"failure\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "failure/s",
@@ -2674,7 +2674,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(orderflow_outbox_publish_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(orderflow_outbox_publish_duration_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{outcome}}",
@@ -2754,7 +2754,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(orderflow_outbox_publication_lag_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(orderflow_outbox_publication_lag_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "lag p95",
@@ -2834,7 +2834,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(orderflow_outbox_oldest_pending_age_seconds{job=~\"$job\"})",
+          "expr": "max(orderflow_outbox_oldest_pending_age_seconds{job=~\"${job:regex}\"})",
           "format": "time_series",
           "instant": false,
           "legendFormat": "oldest pending",
@@ -2905,7 +2905,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "min(orderflow_metrics_snapshot_success{job=~\"$job\"})",
+          "expr": "min(orderflow_metrics_snapshot_success{job=~\"${job:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2980,7 +2980,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "time() - max(orderflow_metrics_snapshot_timestamp_seconds{job=~\"$job\"})",
+          "expr": "time() - max(orderflow_metrics_snapshot_timestamp_seconds{job=~\"${job:regex}\"})",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -3073,7 +3073,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (recovery_type, outcome) (increase(orderflow_recovery_runs_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (recovery_type, outcome) (increase(orderflow_recovery_runs_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__range]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{recovery_type}} {{outcome}}",
@@ -3153,7 +3153,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (recovery_type, outcome) (rate(orderflow_recovery_items_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (recovery_type, outcome) (rate(orderflow_recovery_items_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{recovery_type}} {{outcome}}",
@@ -3233,7 +3233,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (recovery_type) (rate(orderflow_expired_leases_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (recovery_type) (rate(orderflow_expired_leases_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{recovery_type}}",
@@ -3313,7 +3313,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (product_type) (rate(orderflow_retry_scheduled_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",trigger=\"automatic\"}[$__rate_interval]))",
+          "expr": "sum by (product_type) (rate(orderflow_retry_scheduled_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",trigger=\"automatic\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{product_type}}",
@@ -3393,7 +3393,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (product_type) (rate(orderflow_retry_scheduled_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\",trigger=\"manual\"}[$__rate_interval]))",
+          "expr": "sum by (product_type) (rate(orderflow_retry_scheduled_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\",trigger=\"manual\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{product_type}}",
@@ -3473,7 +3473,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (trigger, product_type) (rate(orderflow_retry_exhausted_total{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval]))",
+          "expr": "sum by (trigger, product_type) (rate(orderflow_retry_exhausted_total{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{trigger}} {{product_type}}",
@@ -3553,7 +3553,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (recovery_type, le) (rate(orderflow_recovery_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",process=~\"$process\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (recovery_type, le) (rate(orderflow_recovery_duration_seconds_bucket{job=~\"${job:regex}\",instance=~\"${instance:regex}\",process=~\"${process:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{recovery_type}}",
@@ -3580,14 +3580,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "query_result(count by (job) (up{job=~\"orderflow-.*\"} == 1))",
+        "definition": "label_values(up{job=~\"orderflow-.*\"}, job)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Job",
         "multi": true,
         "name": "job",
         "options": [],
-        "query": "query_result(count by (job) (up{job=~\"orderflow-.*\"} == 1))",
+        "query": "label_values(up{job=~\"orderflow-.*\"}, job)",
         "refresh": 2,
         "regex": "/.*job=\"([^\"]+)\".*/",
         "skipUrlSync": false,
@@ -3601,14 +3602,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "query_result(up{job=~\"$job\"} == 1)",
+        "definition": "label_values(up{job=~\"$job\"}, instance)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Instance",
         "multi": true,
         "name": "instance",
         "options": [],
-        "query": "query_result(up{job=~\"$job\"} == 1)",
+        "query": "label_values(up{job=~\"$job\"}, instance)",
         "refresh": 2,
         "regex": "/.*instance=\"([^\"]+)\".*/",
         "skipUrlSync": false,
@@ -3622,39 +3624,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(orderflow_postgres_pool_max_connections{job=~\"$job\"}, process)",
+        "definition": "label_values(up{job=~\"$job\"}, process)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Process",
         "multi": true,
         "name": "process",
         "options": [],
-        "query": "label_values(orderflow_postgres_pool_max_connections{job=~\"$job\"}, process)",
-        "refresh": 2,
-        "regex": "",
-        "skipUrlSync": false,
-        "sort": 1,
-        "type": "query"
-      },
-      {
-        "allValue": null,
-        "current": {
-          "selected": true,
-          "text": "/",
-          "value": "/"
-        },
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "definition": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}, vhost)",
-        "hide": 0,
-        "includeAll": true,
-        "label": "Vhost",
-        "multi": true,
-        "name": "vhost",
-        "options": [],
-        "query": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}, vhost)",
+        "query": "label_values(up{job=~\"$job\"}, process)",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
@@ -3668,14 +3646,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}, queue)",
+        "definition": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}, queue)",
         "hide": 0,
         "includeAll": true,
+        "allValue": ".*",
         "label": "Queue",
         "multi": true,
         "name": "queue",
         "options": [],
-        "query": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=~\"$vhost\",queue=~\"orderflow\\\\.(payment|fulfillment\\\\.(digital|subscription|physical))(\\\\.retry|\\\\.dlq)?\"}, queue)",
+        "query": "label_values(rabbitmq_queue_messages{job=\"rabbitmq-per-object\",vhost=\"/\",queue=~\"orderflow[.](payment|fulfillment[.](digital|subscription|physical))([.]retry|[.]dlq)?\"}, queue)",
         "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
