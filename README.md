@@ -15,11 +15,32 @@ Built for the Snapp CarFix technical assignment
 ![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis&logoColor=white)
 ![RabbitMQ](https://img.shields.io/badge/RabbitMQ-4-FF6600?logo=rabbitmq&logoColor=white)
 
-[Getting started](#getting-started) · [Process modes](#process-modes) · [Commands](#commands) · [Architecture](docs/architecture.md)
+[Quick Start](#quick-start--installation) · [Process Modes](#process-modes--configuration) · [Commands](#commands) · [Architecture](#system-architecture)
 
 </div>
 
-## Overview
+## Table of Contents
+
+1. [Project Overview](#project-overview)
+2. [Assignment Requirements & Compliance](#assignment-requirements--compliance)
+3. [Technology Stack](#technology-stack)
+4. [Quick Start & Installation](#quick-start--installation)
+5. [System Architecture](#system-architecture)
+6. [Database Design & ERD](#database-design--erd)
+7. [Order Lifecycle & Sequence Diagrams](#order-lifecycle--sequence-diagrams)
+8. [SQL & Concurrency Engineering](#sql--concurrency-engineering)
+9. [Messaging & Reliability](#messaging--reliability)
+10. [Redis & Distributed Locking](#redis--distributed-locking)
+11. [API Reference & Postman](#api-reference--postman)
+12. [Authentication & Demo Access](#authentication--demo-access)
+13. [Process Modes & Configuration](#process-modes--configuration)
+14. [Monitoring & Observability](#monitoring--observability)
+15. [Testing & Benchmark Results](#testing--benchmark-results)
+16. [Design Decisions & Trade-offs](#design-decisions--trade-offs)
+17. [Assumptions & Known Limitations](#assumptions--known-limitations)
+18. [Project Structure & References](#project-structure--references)
+
+## Project Overview
 
 OrderFlow is a NestJS modular monolith. One codebase, one entry point and one Docker image run as an HTTP API, as individual workers, as all workers in a single process without the HTTP API, or as both. CLI flags choose the role of each process.
 
@@ -27,7 +48,29 @@ The project currently provides process modes, validated configuration, database 
 
 Monetary values are stored as PostgreSQL `BIGINT` amounts in whole Iranian Toman (تومان). API requests send prices as non-negative integer strings, and responses return the same integer strings. Floating-point arithmetic is not used.
 
-## Tech stack
+## Assignment Requirements & Compliance
+
+The [original assignment](Backend%20System%20Design%20Hiring%20Task%20-%20Order%20Processing%20%281%29%20%281%29%281%29.md) is the scope. “Verified” below refers to existing tests or dated reports; no tests were rerun for this README. The detailed test evidence and verification limits appear in [Testing and Benchmark Results](#testing--benchmark-results).
+
+| Assignment requirement | Implementation and evidence | Status |
+| --- | --- | --- |
+| Node.js/TypeScript, NestJS, PostgreSQL, Redis, RabbitMQ, Prisma | Backend package, Prisma schema, Redis and RabbitMQ modules; clean source installation reported | Implemented; install verified |
+| Product catalog, physical stock and optional metadata | Product APIs and seed, `products`, `inventories`; product and seed E2E tests | Verified by existing tests |
+| Idempotent asynchronous order API, server prices and persisted items | `OrdersService.createInner`/`createInTransaction`, unique key, transactional outbox; order E2E duplicate race | Verified by existing tests |
+| Simulated success, failure and timeout; one durable payment result | Payment worker/provider, unique payment reference, recovery and reconciliation; payment PostgreSQL/RabbitMQ E2E | Verified for simulator; external charges out of scope |
+| Separate digital, subscription and physical processors | Entitlement, activation, stock reservation and shipment modules; processor E2E tests | Verified by existing tests |
+| Item/order statuses, detail/list/filter/pagination, eligible retry | Orders API, finalizer, manual retry and E2E tests | Verified by existing tests |
+| Event history | `order_events` and order-detail timeline; order/payment/fulfillment E2E | Verified per order; global events list is optional and absent |
+| SQL transactions, locks, idempotent consumers, inventory safety | Four concrete examples below; 100-way inventory and duplicate-delivery tests | Verified by existing tests and local load run |
+| Short Redis lock, caching, rate limiting | Redis service, dashboard cache, order/auth limits; unit and E2E tests | Implemented; Redis outage behavior verified |
+| At-least-once RabbitMQ, crash recovery, delayed/duplicate messages | Outbox, publisher confirms, leases, recovery, retry/DLQ; E2E and live failure tests | Verified for tested scenarios; no exactly-once delivery claim |
+| Data model, migrations, safe money, constraints and indexes | Prisma schema and committed migrations; `BIGINT` Toman snapshots and SQL checks | Implemented; fresh empty-database migration **not independently verified** |
+| Load/failure scenarios, partial-effect policy | k6 seven-scenario run and live outage/worker-crash run; retained successful effects | Verified in local setup; backlog amplification remains |
+| README/local setup, API docs or collection, architecture/sequence diagrams | This README, Swagger/Scalar, Postman collection, Mermaid diagrams | Implemented; Docker image build blocked in latest clean-source run |
+| Logs, metrics, tracing and health | Pino, Prometheus, OTLP/Jaeger, liveness/readiness | Implemented and covered by dated reports |
+| UI, real payment/shipping/SMS integrations | UI is optional and supplied; integrations are explicitly simulated | Optional / accepted MVP scope |
+
+## Technology Stack
 
 | Area | Technology |
 | --- | --- |
@@ -40,21 +83,392 @@ Monetary values are stored as PostgreSQL `BIGINT` amounts in whole Iranian Toman
 | Observability | Pino, NestJS Observe (optional), `prom-client` application metrics, OpenTelemetry traces. Optional Prometheus, Grafana, OpenTelemetry Collector and Jaeger stack |
 | Tooling | Vitest, Oxlint, Docker Compose |
 
-## Getting started
+## Quick Start & Installation
 
-You need Node.js 22.22.3 (see `.nvmrc`) and Docker with Docker Compose v2. The backend and frontend images use the same pinned Node.js 22.22.3 runtime.
+Node.js 22.22.3, Docker Compose v2 and the committed lockfiles are required. Run these commands from the repository root. `npm ci --prefix backend` runs `prisma generate` through `postinstall`; the explicit generation command is safe if the client must be regenerated.
 
 ```bash
-# Recommended reproducible install: uses the committed package-lock.json for each app
+npm run infra:init
 npm ci --prefix backend
 npm ci --prefix frontend-app
-npm run infra:init   # creates the Docker network/volumes and copies .env.example to .env (fixed local demo credentials in the current template)
-npm run infra:up     # starts PostgreSQL, Redis and RabbitMQ and waits until they are healthy
-npm run prisma:deploy --prefix backend  # apply migrations to the development database
-npm run db:seed      # optional deterministic sample data
-npm run dev:backend  # API only; use --all or --worker for other process modes
-npm run dev:frontend-app # runs the dashboard on http://localhost:3001
+npm run infra:up
+npm run prisma:generate --prefix backend  # optional after npm ci; required if generated client is absent
+npm run prisma:deploy --prefix backend
+npm run db:seed                       # optional sample catalog and inventory
+npm run dev:backend -- --all          # terminal 1: API, outbox, all consumers and recovery
+npm run dev:frontend-app              # terminal 2: dashboard
+npm run monitoring:up                 # optional, terminal 3 after infrastructure starts
 ```
+
+Run the last three long-running commands in separate terminals. `npm run dev:backend` with no flag starts **API only**. Orders commit, but payment and fulfillment wait until workers start. `--all` is the complete local demonstration; `--worker` starts all workers without HTTP; `--worker-payment`, `--worker-digital`, `--worker-subscription`, `--worker-physical`, `--worker-outbox` and `--worker-recovery` allow separate processes. Physical recovery requires `PHYSICAL_RECOVERY_ENABLED=true` (set in `.env.example`; code default is `false`). Do not run both `--all` and the separate workers against the same local installation unless testing horizontal concurrency.
+
+Open the dashboard at <http://localhost:3001>, API docs at <http://localhost:3000/api/v1/docs-swagger>, RabbitMQ management at <http://localhost:15672>, and optional Prometheus, Grafana and Jaeger at ports 9090, 3002 and 16686. Service credentials come from the local `.env`; no reusable password is printed here. Sign up through `/signup`, or set `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before `npm run db:seed`, then log in. For evaluation: create a mixed order in the dashboard or Postman, note the immediate `PENDING` response, poll order detail until payment and items settle, inspect its event history and fulfillment records, then use a limited-stock product to observe a failed item and manual retry after restock. The root `dev:all` script starts API-only plus frontend, so use the two explicit commands above for full processing.
+
+Infrastructure and application containers use the shared `orderflow-network`. For a split Docker application, apply migrations first, then `npm run app:up`; image builds were blocked by Docker Hub connectivity in the latest clean-source check. The local Node.js startup path was verified. See [Verification gaps](#verification-gaps).
+### Run everything in Docker
+
+Infrastructure must already be healthy (`infra:up`). The application Compose file joins the shared external `orderflow-network` and does not start PostgreSQL, Redis or RabbitMQ itself. After migrations are applied, start the API and each worker in its own container:
+
+```bash
+npm run app:up
+```
+
+All Docker Compose projects (`deploy/infra`, `deploy/apps` and `deploy/monitoring`) attach every container to the single external network `orderflow-network`. `infra:up`, `app:up` and `monitoring:up` create that network automatically when it is missing. Service names remain resolvable on the shared network (for example `postgres`, `redis`, `rabbitmq`, `backend`, `worker-payment`, `prometheus` and `jaeger`), so Prometheus scraping and inter-service communication use the same DNS names as before. Existing host port mappings are unchanged.
+
+## System Architecture
+
+OrderFlow is a modular monolith: one NestJS build hosts an API, outbox relay, payment worker, three fulfillment workers and recovery. Role flags run these independently so each can scale without splitting the data model or inventing cross-service transactions. `OrdersModule` owns orders and finalization; `PaymentsModule` owns payment claims and simulation; `DigitalModule`, `SubscriptionsModule` and `PhysicalModule` own their distinct effects; `FulfillmentModule` owns shared item claims and recovery. `infrastructure/` owns PostgreSQL, Redis, RabbitMQ, outbox and observability.
+
+```mermaid
+flowchart LR
+  Client[Dashboard / Postman] --> API[NestJS HTTP API]
+  API --> PG[(PostgreSQL)]
+  API --> Redis[(Redis)]
+  PG --> Outbox[Outbox relay]
+  Outbox --> MQ[(RabbitMQ)]
+  MQ --> Pay[Payment worker]
+  MQ --> Digital[Digital worker]
+  MQ --> Sub[Subscription worker]
+  MQ --> Physical[Physical worker]
+  Pay --> PG
+  Digital --> PG
+  Sub --> PG
+  Physical --> PG
+  Recovery[Recovery worker] --> PG
+  Recovery --> MQ
+  API --> Telemetry[Metrics and traces]
+```
+
+The API commits the order, payment, initial event and outbox event together, then returns without waiting for payment. The relay publishes later. PostgreSQL alone decides ownership, inventory and final status. Redis reduces contention and caches a dashboard query. The broker transports requests and can redeliver them. More detailed sequence and state diagrams are in [docs/architecture.md](docs/architecture.md).
+
+## Database Design & ERD
+
+The Prisma model is [backend/src/database/schema.prisma](backend/src/database/schema.prisma); committed incremental SQL migrations are under [backend/src/database/migrations/](backend/src/database/migrations/). UUID primary keys identify business rows. Foreign keys use `RESTRICT` or `NO ACTION` so history is not silently deleted. The migration history is applied with `prisma migrate deploy`; seed operations are idempotent and do not reset stock. A fresh empty-database migration run remains unverified.
+
+```mermaid
+erDiagram
+  CUSTOMER ||--o{ ORDER : places
+  CUSTOMER ||--o{ SUBSCRIPTION : owns
+  PRODUCT ||--o{ ORDER_ITEM : purchased
+  PRODUCT ||--o| INVENTORY : has
+  ORDER ||--|{ ORDER_ITEM : contains
+  ORDER ||--|| PAYMENT : has
+  ORDER ||--o{ ORDER_EVENT : records
+  ORDER_ITEM ||--o| DIGITAL_ENTITLEMENT : grants
+  ORDER_ITEM ||--o| SUBSCRIPTION_ACTIVATION : activates
+  ORDER_ITEM ||--o| INVENTORY_RESERVATION : reserves
+  ORDER_ITEM ||--o| SHIPMENT : ships
+  SUBSCRIPTION ||--o{ SUBSCRIPTION_ACTIVATION : history
+  INVENTORY ||--o{ INVENTORY_RESERVATION : holds
+  OUTBOX_EVENT {
+    uuid id PK
+    uuid event_id UK
+  }
+  PROCESSED_MESSAGE {
+    uuid id PK
+    string consumer_name
+    string message_id
+  }
+```
+
+| Entity or group | Ownership and correctness rule |
+| --- | --- |
+| `customers`, `products` | Catalog and demo identity; products carry type, price, optional duration/metadata; physical products have one inventory row. |
+| `orders`, `order_items` | Customer order with immutable item snapshots of product type/price/duration and item status; `UNIQUE(customer_id, idempotency_key)` plus request hash. |
+| `payments` | One row per order and unique reference; status, amount, attempts, processing token, lease and retry time. |
+| `inventories`, `inventory_reservations`, `shipments` | One inventory per physical product; one reservation and one shipment per item; conditional stock writes. |
+| `digital_entitlements` | One unique grant per item; customer and product identities persisted. |
+| `subscriptions`, `subscription_activations` | Unique current subscription per customer/product; one immutable activation per purchased item. |
+| `order_events` | Append-only order/item state history; composite item/order foreign key prevents cross-order events. |
+| `outbox_events`, `processed_messages` | Durable pending publications (linked by aggregate ID in the envelope, without a business foreign key) and per-consumer message deduplication. |
+
+All monetary columns are PostgreSQL `BIGINT` whole Toman values; API amounts are integer strings. The server multiplies price and quantity with integer arithmetic. CHECK constraints protect non-negative prices, amounts and inventory, positive quantities, exact item line totals, status-dependent lease/attempt fields and valid subscription periods. Important indexes cover `(customer_id, created_at)` and `(status, created_at)` for order lists; `(order_id, status)` for item aggregation; `(status, processing_expires_at)` and `(status, next_retry_at)` for recovery; `(inventory_id, status)` for reservations; `(status, paid_at)` for payment reports; and `(status, next_retry_at)` for outbox claims. `processed_messages` has `UNIQUE(consumer_name, message_id)` and each fulfillment artifact has a unique `order_item_id`. See [architecture database details](docs/architecture.md#database) for the complete constraints and index rationale.
+
+## Order Lifecycle & Sequence Diagrams
+
+An order can move `PENDING → PAYMENT_PROCESSING → PAID → PROCESSING → COMPLETED`; a payment decline ends in `FAILED`, mixed terminal item outcomes end in `PARTIALLY_FAILED`, and an unpaid unstarted order may be `CANCELLED`. Payment timeout remains under reconciliation rather than being declared failed without an authoritative result. Each item moves `PENDING → PROCESSING → COMPLETED`, or to `RETRY_PENDING`/`FAILED`; manual retry may reopen an eligible failed paid item. Completion requires every item to be completed.
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING
+  PENDING --> PAYMENT_PROCESSING: payment claimed
+  PENDING --> CANCELLED: eligible cancellation
+  PAYMENT_PROCESSING --> PAID: payment succeeded
+  PAYMENT_PROCESSING --> FAILED: payment declined
+  PAYMENT_PROCESSING --> PAYMENT_PROCESSING: timeout / reconcile
+  PAID --> PROCESSING: first item claimed
+  PROCESSING --> COMPLETED: all items completed
+  PROCESSING --> PARTIALLY_FAILED: terminal mixed results
+  PROCESSING --> FAILED: no item completed
+  PARTIALLY_FAILED --> PROCESSING: eligible manual retry
+  FAILED --> PROCESSING: paid failed-item retry
+```
+
+### Asynchronous order and payment sequence
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as Orders API
+  participant D as PostgreSQL
+  participant O as Outbox relay
+  participant Q as RabbitMQ
+  participant P as Payment worker
+  C->>A: POST order + Idempotency-Key
+  A->>D: Transaction: snapshots, payment, history, outbox
+  D-->>A: COMMIT
+  A-->>C: 201 order ID and current status
+  O->>D: Claim outbox lease
+  O->>Q: Persistent publish + confirm
+  Q->>P: payment.requested
+  P->>D: Claim payment token/lease
+  P->>P: Simulate charge or reconcile timeout
+  P->>D: Finalize once; create fulfillment outbox rows
+  P-->>Q: ACK after durable outcome
+```
+
+### Fulfillment routing and recovery
+
+```mermaid
+flowchart LR
+  Paid[Successful payment] --> O[Transactional outbox]
+  O --> Q[(RabbitMQ topic exchange)]
+  Q --> D[Digital: entitlement]
+  Q --> S[Subscription: activate or extend]
+  Q --> P[Physical: reserve, shipment, confirm]
+  D --> F[Order finalizer]
+  S --> F
+  P --> F
+  R[Recovery scans leases and due retries] --> O
+  F --> H[Order and item history]
+```
+
+```mermaid
+sequenceDiagram
+  participant W as Worker
+  participant D as PostgreSQL
+  participant R as Recovery
+  participant O as Outbox
+  W->>D: Claim item; token + lease + attempt generation
+  W--xD: Crash or lose ownership
+  R->>D: Find expired lease or due retry
+  R->>D: Lock parent, revalidate, schedule next attempt
+  R->>O: Persist replacement event in same transaction
+  O-->>W: At-least-once redelivery
+  W->>D: Reclaim or observe completed effect
+```
+
+Order detail includes item, payment, shipment and event state. `GET /api/v1/orders` supports filtering and pagination. Successful effects are retained when another item fails; the final status exposes that partial outcome.
+
+## SQL & Concurrency Engineering
+
+The next four examples are **implementation-equivalent pseudocode/SQL**, not a claim that every displayed statement is sent verbatim. Source paths and existing test cases identify the executable implementation. All business transactions use PostgreSQL as the source of truth. The parent-first lock order is Order → Payment → Item → inventory/reservation/shipment where applicable; sorted item IDs are used for multi-item operations. Known-item claims use conditional updates, while independent recovery/outbox batches use `SKIP LOCKED`. The finalizer relies on `READ COMMITTED` plus a parent row lock. Transient deadlock/serialization conflicts are retried where implemented; stale ownership returns without committing an effect.
+
+### 1. Idempotent order creation
+
+**Problem:** concurrent requests with one key must produce one order and one payment, while a reused key with a different body must fail. Source: `OrdersService.createInner`, `createInTransaction`, `hashRequest` in [orders.service.ts](backend/src/modules/orders/orders.service.ts). Tests: [orders.e2e-spec.ts](backend/test/orders.e2e-spec.ts), including 20 concurrent duplicates, changed-product replay and conflicting body.
+
+```text
+requestHash = SHA256(customerId + items sorted by productId with quantities)
+existing = SELECT order WHERE (customer_id, idempotency_key) = (customerId, key)
+if existing: return replay when hash matches; otherwise HTTP 409
+BEGIN
+  validate customer; load active products; calculate BIGINT price snapshots and total
+  INSERT orders(..., idempotency_key, request_hash, status='PENDING')
+  INSERT order_items(...snapshots...)
+  INSERT payments(..., reference='pay_' + orderId, status='PENDING')
+  INSERT order_events(...ORDER_CREATED...)
+  INSERT outbox_events(...PAYMENT_REQUESTED...)
+COMMIT
+on UNIQUE(customer_id, idempotency_key) conflict: roll back, load winner,
+  return replay if hash matches, otherwise HTTP 409
+```
+
+The unique constraint, not the precheck or Redis rate limit, resolves the insertion race. The transaction atomically retains or discards all five records; outbox recovery publishes after a crash or broker outage. No order is charged in the request path. A replay succeeds after catalog price or activation changes because existing-order lookup precedes product validation.
+
+### 2. Concurrent physical inventory reservation
+
+**Problem:** many workers can seek the last unit. Source: `InventoriesService.reserveAtomically`, `createReservation`, `confirmReservation`, `releaseReservation` in [inventories.service.ts](backend/src/modules/inventories/inventories.service.ts), coordinated by `PhysicalService` in [physical.service.ts](backend/src/modules/physical/physical.service.ts). Tests: [physical-postgres.e2e-spec.ts](backend/test/physical-postgres.e2e-spec.ts), including 100 buyers of one unit, restock races and duplicate delivery.
+
+```sql
+-- Executed as a conditional update within the fulfillment transaction.
+UPDATE inventories
+SET available_quantity = available_quantity - $quantity,
+    reserved_quantity = reserved_quantity + $quantity,
+    updated_at = NOW()
+WHERE product_id = $productId
+  AND available_quantity >= $quantity
+RETURNING *;
+```
+
+The worker claims its item first. Its effect transaction locks Order → Payment → Item, then inventory and any reservation/shipment. A zero-row update means insufficient stock and the item is failed according to the business path; it cannot oversell. The same transaction creates an item-unique `RESERVED` reservation and shipment. Confirmation and the authorized release path use these guarded updates in that transaction:
+
+```sql
+-- Confirmation: update the RESERVED reservation to CONFIRMED, then:
+UPDATE inventories
+SET reserved_quantity = reserved_quantity - $quantity, updated_at = NOW()
+WHERE id = $inventoryId AND reserved_quantity >= $quantity RETURNING *;
+
+-- Release of a historical RESERVED reservation: update it to RELEASED, then:
+UPDATE inventories
+SET available_quantity = available_quantity + $quantity,
+    reserved_quantity = reserved_quantity - $quantity, updated_at = NOW()
+WHERE id = $inventoryId AND reserved_quantity >= $quantity RETURNING *;
+```
+
+These updates are accompanied by conditional reservation-status updates; `CONFIRMED` is never released. Confirmation leaves available stock unchanged. A rollback removes the entire reservation/shipment effect. Non-negative CHECK constraints and unique product/item indexes backstop the state machine. A crash before commit rolls back; a crash after commit is recognized by persisted artifact and item status.
+
+### 3. Safe item claim and completion
+
+**Problem:** duplicate, delayed and out-of-order deliveries must not allow two workers to complete one item or let an expired worker overwrite a new owner. Source: `FulfillmentService.claimItem`, `completeOwnedItem`, `lockOrderPaymentAndItem` in [fulfillment.service.ts](backend/src/modules/fulfillment/fulfillment.service.ts). Tests: [fulfillment-postgres.e2e-spec.ts](backend/test/fulfillment-postgres.e2e-spec.ts) for concurrent claims, stale tokens and crash recovery; matching subscription/physical suites test effects.
+
+```sql
+-- Inside claim transaction after Order → Payment → Item locks and payment validation.
+UPDATE order_items
+SET status = 'PROCESSING', attempts = attempts + 1,
+    processing_token = gen_random_uuid(),
+    processing_expires_at = NOW() + ($leaseMs * INTERVAL '1 millisecond'),
+    next_retry_at = NULL, updated_at = NOW()
+WHERE id = $itemId AND order_id = $orderId AND product_type = $type
+  AND status = 'PENDING' AND attempts = $expectedAttempts
+  AND attempts < max_attempts
+RETURNING *;
+
+-- Inside the later effect transaction, after the same parent-first locks.
+UPDATE order_items
+SET status = 'COMPLETED', completed_at = NOW(),
+    processing_token = NULL, processing_expires_at = NULL,
+    next_retry_at = NULL, failure_reason = NULL, updated_at = NOW()
+WHERE id = $itemId AND status = 'PROCESSING'
+  AND processing_token = $ownedToken AND processing_expires_at > NOW();
+```
+
+The first commit establishes one claim generation. The completion transaction includes its entitlement/activation/reservation effect, event, finalization and `processed_messages` insertion. Zero updated rows means ownership was lost and the effect transaction rolls back. Unique per-item fulfillment records prevent duplicate business effects; `(consumer_name, message_id)` deduplicates deliveries. Expired leases and due retries are reconciled by recovery, which uses persisted attempts and new outbox identities. Redis lock expiry or loss cannot transfer SQL ownership.
+
+### 4. Final order status update
+
+**Problem:** two items may finish together; neither may publish a premature or duplicate terminal parent state. Source: `OrderFinalizationService.finalizeLockedOrderInner`, `derivePaidOrderStatus`, `countItemStatuses`, `terminalEventFor` in [order-finalization.service.ts](backend/src/modules/orders/order-finalization.service.ts). Tests: [order-finalization.service.spec.ts](backend/src/modules/orders/order-finalization.service.spec.ts), [fulfillment-postgres.e2e-spec.ts](backend/test/fulfillment-postgres.e2e-spec.ts) and [physical-postgres.e2e-spec.ts](backend/test/physical-postgres.e2e-spec.ts).
+
+```text
+-- Implementation-equivalent pseudocode; one READ COMMITTED transaction already
+-- holds the parent Order lock before completing an item.
+BEGIN
+  SELECT id, status, failure_reason, completed_at FROM orders
+    WHERE id = :orderId FOR UPDATE;
+  SELECT status FROM payments WHERE order_id = :orderId FOR UPDATE;
+  if payment.status != SUCCEEDED: return unchanged
+  SELECT status, COUNT(*) FROM order_items WHERE order_id = :orderId GROUP BY status;
+  if no items: return unchanged
+  if any nonterminal item:
+    next = PAID when all PENDING and fulfillment has never started; else PROCESSING
+  else if all COMPLETED: next = COMPLETED
+  else if completed > 0 and any FAILED/CANCELLED: next = PARTIALLY_FAILED
+  else: next = FAILED
+  if current is terminal: return unchanged (manual retry explicitly reopens separately)
+  if current == PROCESSING and next == PAID: return unchanged
+  if next != current:
+    UPDATE orders SET status = next,
+      completed_at = (new Date() if next == COMPLETED else previous completed_at),
+      failure_reason = (existing reason or 'one or more order items failed'
+                        if next in [FAILED, PARTIALLY_FAILED]
+                        else NULL if next == COMPLETED else previous reason)
+      WHERE id = :orderId;
+    if next in [COMPLETED, PARTIALLY_FAILED, FAILED]:
+      INSERT INTO order_events(...terminal event, previous_status, new_status...);
+COMMIT
+```
+
+The actual service uses Prisma `order.update` and `OrderEventsService.append` inside the caller's transaction; `new Date()` supplies `completedAt`. The pseudocode above shows the transaction shape. Parent locking serializes competing item completions; the second transaction aggregates the first committed item state. `(order_id, status)` supports aggregation. An item effect, status change and terminal event commit together or roll back together. Payment failure and unpaid cancellation follow separate guarded paths. An expired claim cannot reach this finalizer as a valid owner.
+
+## Messaging & Reliability
+
+`declareOrderflowTopology` in [rabbitmq.topology.ts](backend/src/infrastructure/rabbitmq/rabbitmq.topology.ts) declares durable exchanges: `orderflow.events` (topic), `orderflow.retry` and `orderflow.dlx` (direct). Payment routes `payment.requested` to `orderflow.payment`; fulfillment routes `fulfillment.digital.requested`, `fulfillment.subscription.requested` and `fulfillment.physical.requested` to their own work queues. Each has a retry queue and DLQ; all are durable quorum queues. Retry queues use TTL, dead-letter back to the work exchange with the original route, at-least-once dead-letter strategy and reject-publish overflow. Consumer prefetch is configurable (`PAYMENT_CONSUMER_PREFETCH=10`, `FULFILLMENT_CONSUMER_PREFETCH=20`). The vhost is `/`.
+
+Outbox rows carry event type/version, stable event/message ID, aggregate and payload. RabbitMQ publication is persistent, mandatory and confirm-channel backed; unroutable or unconfirmed publishes are not treated as success. The envelope includes `messageId`, `correlationId`, `occurredAt`, version, type and payload, plus trace headers. Consumers validate it, use manual ACK and record terminal processing in PostgreSQL. A transient transport failure transfers to the retry exchange with an incremented retry header and ACKs the original only after confirmed transfer. Invalid or exhausted messages transfer to the DLX. A failed transfer leaves the original unacknowledged for delayed requeue. DLQ replay is manual.
+
+RabbitMQ is at least once: messages may duplicate, arrive late or be out of order, and a worker can crash between SQL commit and ACK. Stable message IDs, processed-message uniqueness, item/payment state, generation counters, conditional claims, leases and unique fulfillment artifacts make database effects idempotent. Payment has a unique reference and one persisted row per order. Timeout is persisted, then queried through the simulator's status method; unresolved reconciliation exhaustion remains visible for operator investigation rather than being declared a failed charge. The simulator makes no real external charge, so exactly-once *external* payment is not established. Outbox relay claims in bounded batches with SQL ownership tokens and leases; a crash after broker confirm can republish, which consumers tolerate. No global FIFO or exactly-once delivery is claimed.
+
+Recovery scans stale pending work, expired processing leases and due retries, rechecks eligibility under row locks and writes replacement outbox rows transactionally. Business attempts and transport retries have separate budgets. In split deployment `--worker-recovery` is required: a consumer ACKs a delivery whose item is already `PROCESSING` because durable recovery owns that state. On SIGTERM, workers stop new claims, wait for in-flight jobs within configured timeouts and leave unfinished leases/redeliveries recoverable. Manual retry locks Order → Payment → sorted Items, preserves successful effects and never recharges. Cancellation is restricted to an unpaid, unstarted order and races safely with the payment claim under the same parent-first lock order.
+
+### Payment and fulfillment configuration
+
+The consumer acknowledges a RabbitMQ delivery only after a durable payment outcome, a confirmed retry or dead-letter transfer, or a PostgreSQL recovery state that owns the remaining work. Defaults:
+
+| Variable | Default |
+| --- | --- |
+| `PAYMENT_CONSUMER_PREFETCH` | `10` |
+| `PAYMENT_PROVIDER_TIMEOUT_MS` | `5000` |
+| `PAYMENT_PROCESSING_LEASE_MS` | `60000` |
+| `PAYMENT_MAX_ATTEMPTS` | `5` |
+| `PAYMENT_RETRY_DELAY_MS` | `10000` |
+| `PAYMENT_RETRY_MAX_ATTEMPTS` | `5` |
+| `PAYMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
+| `PAYMENT_RECOVERY_BATCH_SIZE` | `100` |
+| `PAYMENT_RECOVERY_CONCURRENCY` | `10` |
+| `PAYMENT_RECONCILIATION_MAX_ATTEMPTS` | `5` |
+| `PAYMENT_RECONCILIATION_BASE_DELAY_MS` | `10000` |
+| `PAYMENT_RECONCILIATION_MAX_DELAY_MS` | `60000` |
+| `PAYMENT_LOCK_TTL_MS` | `15000` |
+| `PAYMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
+| `PAYMENT_SIMULATION_SUCCESS_RATE` | `80` |
+| `PAYMENT_SIMULATION_FAILURE_RATE` | `15` |
+| `PAYMENT_SIMULATION_TIMEOUT_RATE` | `5` |
+
+Digital and subscription fulfillment share these defaults:
+
+| Variable | Default |
+| --- | --- |
+| `FULFILLMENT_CONSUMER_PREFETCH` | `20` |
+| `FULFILLMENT_PROCESSING_LEASE_MS` | `30000` |
+| `FULFILLMENT_MAX_ATTEMPTS` | `3` |
+| `FULFILLMENT_RETRY_BASE_DELAY_MS` | `5000` |
+| `FULFILLMENT_RETRY_MAX_DELAY_MS` | `60000` |
+| `FULFILLMENT_TRANSPORT_RETRY_DELAY_MS` | `10000` |
+| `FULFILLMENT_TRANSPORT_MAX_RETRIES` | `5` |
+| `FULFILLMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
+| `FULFILLMENT_RECOVERY_BATCH_SIZE` | `100` |
+| `FULFILLMENT_RECOVERY_CONCURRENCY` | `10` |
+| `FULFILLMENT_LOCK_TTL_MS` | `15000` |
+| `FULFILLMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
+| `PHYSICAL_RECOVERY_ENABLED` | `false` |
+| `FULFILLMENT_PENDING_RECOVERY_GRACE_MS` | `60000` |
+| `FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS` | `4` |
+| `MANUAL_RETRY_ADDITIONAL_ATTEMPTS` | `3` |
+| `MANUAL_RETRY_MAX_TOTAL_ATTEMPTS` | `12` |
+| `POSTGRES_POOL_MAX` | `10` |
+| `REDIS_DB` | `0` |
+
+Each process opens at most `POSTGRES_POOL_MAX` connections. The default Compose deployment runs one API process and six always-on workers (`payment`, `digital`, `subscription`, `physical`, `outbox`, `recovery`), so the default budget is about 70 connections plus administration. Each worker remains independently scalable. PostgreSQL 16 defaults to `max_connections=100`. Prefetch and recovery concurrency wait on those pooled connections; they do not each need a dedicated connection. Transaction timeout for dashboard aggregation is 15 seconds. Pool acquisition timeout defaults to 5 seconds.
+
+The persisted order item `maxAttempts` is the business retry limit. `FULFILLMENT_MAX_ATTEMPTS` is applied only when new items are created. Transport retries use RabbitMQ and do not increment business attempts.
+
+### Transactional outbox configuration
+
+The outbox publisher runs only in `--worker-outbox`, `--worker` and `--all`. It claims pending rows in PostgreSQL, publishes payment and fulfillment events to RabbitMQ with publisher confirms, and marks the row `PUBLISHED` only after a positive confirm. Defaults:
+
+| Variable | Default |
+| --- | --- |
+| `OUTBOX_CRON_EXPRESSION` | `*/1 * * * * *` |
+| `OUTBOX_BATCH_SIZE` | `100` |
+| `OUTBOX_PUBLISH_CONCURRENCY` | `10` |
+| `OUTBOX_LEASE_DURATION_MS` | `60000` |
+| `OUTBOX_MAX_ATTEMPTS` | `10` |
+| `OUTBOX_RETRY_BASE_DELAY_MS` | `1000` |
+| `OUTBOX_RETRY_MAX_DELAY_MS` | `60000` |
+| `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS` | `5000` |
+| `OUTBOX_SHUTDOWN_TIMEOUT_MS` | `30000` |
+
+Startup rejects incompatible combinations, for example a publish concurrency larger than the batch size or a lease that is not longer than the confirm timeout.
+
+## Redis & Distributed Locking
+
+`RedisService` uses one ioredis connection and `redlock-universal` to acquire short locks for payment and item work (default 15 seconds, validated 1–60 seconds). Lock release is handle/ownership based. A held or unavailable Redis lock falls back to PostgreSQL claiming; Redis never authorizes a charge, stock decrement or item completion. The dashboard overview is cached for a randomized 60–180 seconds. A 20-second generation lock, bounded wait and cache recheck reduce a stampede; timeout or Redis failure falls back to a PostgreSQL repeatable-read aggregation. Cached revenue can lag by its TTL.
+
+The atomic Lua fixed-window limiter protects order creation by TCP peer address and authentication/seed endpoints. Order creation returns 429 on limit exhaustion but **fails open** when Redis is unavailable because SQL still guards correctness. Authentication rate limiting and JWT token-version checks **fail closed** with 503 on Redis outage. Password reset stores a hashed 120-second OTP and a token-version value in Redis. Redis AOF and `noeviction` are configured, but loss of Redis token-version data can invalidate revocation history. Redis is a performance/auth dependency, not the source of truth for orders, payments or inventory.
+
+`POST /api/v1/orders` uses a Redis fixed-window limit (`ORDER_CREATE_RATE_LIMIT` requests per `ORDER_CREATE_RATE_LIMIT_WINDOW_MS`, default 30 per 60 seconds) keyed by the TCP client address. Unverified proxy headers such as `X-Forwarded-For` are ignored. The API returns HTTP 429 when the limit is exceeded. Rate limiting is not used for idempotency. If Redis is unavailable, the limiter fails open: order creation continues and PostgreSQL remains the source of idempotency.
+
+## API Reference & Postman
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -112,17 +526,66 @@ The password-reset flow uses a simulated OTP: run `Authentication > Forgot passw
 
 The destructive seed reset is disabled by default. To use it against a local backend only, set `allowDestructiveReset` to `true`, run that single request, and restore the variable to an empty value. The request sends `clearExistingData: true` and `X-Confirm-Reset: true`; the backend additionally requires a loopback connection.
 
-### Run everything in Docker
+### Common order responses
 
-Infrastructure must already be healthy (`infra:up`). The application Compose file joins the shared external `orderflow-network` and does not start PostgreSQL, Redis or RabbitMQ itself. After migrations are applied, start the API and each worker in its own container:
+`POST /api/v1/orders` requires Bearer auth, customer ID, one or more items and `Idempotency-Key`. A new order returns HTTP 201 and its current status; a same-body replay returns 200 and the same order ID; a changed body with the same key returns 409. The work proceeds asynchronously. A rejected validation request returns 400; unavailable products or customers follow controller/service 404 or 409 behavior. `GET /api/v1/orders/:id` includes payment, item states, shipment/fulfillment records and event history. List endpoints use filtering and pagination. Retry accepts eligible paid failed items with 202; cancellation returns 200 only for eligible unpaid pending orders. The authoritative endpoint contract is the generated Swagger/Scalar reference and the importable Postman collection.
 
-```bash
-npm run app:up
+### Manual fulfillment retry
+
+Paid orders with eligible `FAILED` items can be retried without charging the customer again:
+
+```http
+POST /api/v1/orders/:id/retry
+POST /api/v1/orders/:id/items/:itemId/retry
 ```
 
-All Docker Compose projects (`deploy/infra`, `deploy/apps` and `deploy/monitoring`) attach every container to the single external network `orderflow-network`. `infra:up`, `app:up` and `monitoring:up` create that network automatically when it is missing. Service names remain resolvable on the shared network (for example `postgres`, `redis`, `rabbitmq`, `backend`, `worker-payment`, `prometheus` and `jaeger`), so Prometheus scraping and inter-service communication use the same DNS names as before. Existing host port mappings are unchanged.
+Both endpoints require a Bearer token and return HTTP 202 when retry work is scheduled. HTTP 202 means the retry was accepted, not that fulfillment has completed. HTTP 404 is returned for a missing order or an item that does not belong to the order. HTTP 409 is returned when retry is not allowed or no eligible failed items exist.
 
-## Process modes
+An item is eligible only when the order is not `CANCELLED` or `COMPLETED`, payment is `SUCCEEDED`, the item is `FAILED`, the failure reason is not an integrity error, persisted fulfillment effects are consistent, and the lifetime attempt limit has not been reached. `INSUFFICIENT_INVENTORY` is eligible. `RETRY_PENDING` items stay with automatic recovery. Completed, cancelled, pending and processing items are not retried.
+
+Retry scheduling runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Eligible items move from `FAILED` to `PENDING`. Attempts are never reset. `maxAttempts` becomes `min(max(currentMaxAttempts, currentAttempts + MANUAL_RETRY_ADDITIONAL_ATTEMPTS), MANUAL_RETRY_MAX_TOTAL_ATTEMPTS)` and is never lowered. The worker increments attempts only after it claims the item. Each scheduled item writes a `RETRY_SCHEDULED` event with `trigger: MANUAL` and a new fulfillment outbox event whose `expectedAttempts` equals the current attempts value.
+
+Concurrent duplicate requests are rejected with HTTP 409 rather than replaying the original response. The first successful request moves the item to `PENDING`; later requests observe that status and stop. Successful digital entitlements, subscription activations, reservations and shipments are left unchanged. Payment retry and refunds are outside this phase.
+
+### Order cancellation
+
+Unpaid orders can be cancelled before payment processing starts:
+
+```http
+POST /api/v1/orders/:id/cancel
+```
+
+The endpoint requires a Bearer token and returns HTTP 200 with the current order details. HTTP 200 is also returned when the order is already cancelled. HTTP 404 is returned for a missing order. HTTP 409 is returned when cancellation is no longer allowed.
+
+Cancellation is allowed only when the order is `PENDING`, the payment is `PENDING` with zero attempts, payment processing has never started, every item is still `PENDING`, and no fulfillment effects exist. Processing, successful, failed, timed-out, paid, completed and partially failed orders are rejected. Paid orders cannot be cancelled because refunds are outside this MVP.
+
+Cancellation runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Items are locked in ascending id order. The payment is marked `CANCELLED` rather than `FAILED`. Amount, reference, attempts and audit history are preserved. One `ORDER_CANCELLED` event is recorded. Duplicate and concurrent requests return the existing cancelled state and do not create a second event.
+
+The payment worker and payment recovery use the same parent-order-first lock order. If cancellation commits first, payment never starts. If the payment claim commits first, cancellation returns HTTP 409. Historical `PAYMENT_REQUESTED` outbox events are not deleted. Delayed or duplicate payment messages for a cancelled order are acknowledged as no-ops and are not sent to the DLQ. Cancelled payments are not recovered, reconciled or charged later.
+
+Automatic recovery still owns `RETRY_PENDING` items and expired processing leases. Manual retry is the controlled exception that can reopen a paid `FAILED` or `PARTIALLY_FAILED` order to `PROCESSING`. `OrderFinalizationService` then finalizes the order after workers finish.
+
+## Authentication & Demo Access
+
+Authentication verifies identity. It does **not** implement customer-level authorization or tenant isolation: this is a shared technical-evaluation dashboard. Authenticated demo users can inspect shared customer/order resources and, where an endpoint permits, perform shared operational actions. This was accepted for evaluator convenience in a controlled local environment; it must not be deployed unchanged for real customer data. There is no complete RBAC implementation. Public seed-generation endpoints are similarly deliberate demo conveniences, with rate limiting, one active generation at a time and loopback-plus-confirmation safeguards for destructive reset.
+
+This MVP adds customer authentication only. Signup and login issue a JWT access token. Send it as `Authorization: Bearer <accessToken>`. Health endpoints, signup, login, forgot-password, reset-password, service metadata, `POST /api/v1/seed-data`, `GET /api/v1/seed-data/status` and local API docs stay public. Other HTTP APIs require a valid token.
+
+`JWT_SECRET` must be at least 32 characters. `JWT_EXPIRES_IN` defaults to `24h` and cannot exceed `7d`. Tokens use HS256. The payload contains `sub` with the customer ID and `tv` with the Redis token version. Passwords are stored as Argon2id hashes on the existing `customers` table. Customers created by the original seed or customer APIs keep a null hash and cannot log in until a password is set by signup of a new account. Signup requires first name, last name, phone and password. Signup never attaches a password to an existing phone.
+
+Login uses phone and password. Login, signup, forgot-password and reset-password reuse the Redis fixed-window limiter (`AUTH_LOGIN_RATE_LIMIT`, `AUTH_SIGNUP_RATE_LIMIT`, `AUTH_RATE_LIMIT_WINDOW_MS`). If that Redis limiter is unavailable, authentication endpoints return HTTP 503 instead of skipping the limit. Invalid login always returns the same `Invalid phone or password` message.
+
+Password reset is simulated. `POST /api/v1/auth/forgot-password` stores an HMAC of a 6-digit OTP in Redis for 120 seconds and writes `Simulated SMS OTP phone=... otp=...` to the application log. Reviewers can retrieve the code from local backend logs or `docker compose --env-file .env -f deploy/apps/docker-compose.yml logs backend`. Simulation stays enabled in Docker even though the container sets `NODE_ENV=production`. No real SMS provider is integrated. The OTP is single-use, limited to 5 failed attempts, and consumed before the password update so concurrent reuse is impossible. If the later password write fails, request a new OTP.
+
+Successful password reset increments `auth:tokenver:{customerId}` in Redis and sets an 8-day expiry on that key. Existing tokens with an older `tv` are rejected. Redis AOF is enabled and the eviction policy is `noeviction`. This does not guarantee revocation after Redis data loss: a missing key is treated as version `0`. If Redis cannot be reached, JWT validation returns HTTP 503 instead of treating the token as version `0`. Password reset returns HTTP 503 when session invalidation fails.
+
+The dashboard token stays in `localStorage`. There are no cookies, refresh tokens or session tables.
+
+To create an optional demonstration customer, set both `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` in `.env`, then run `npm run db:seed`. Seed creates that customer only when the phone is unused. Repeated seed runs do not change an existing customer or password hash.
+
+The dashboard stores the access token in `localStorage` under `orderflow_access_token`. Logout is client-side: it removes the token, clears cached dashboard data and returns to `/login`. There is no logout API or token blacklist. Previously issued tokens stay valid until they expire or a password reset increments the Redis token version.
+
+## Process Modes & Configuration
 
 | Flag | Role |
 | --- | --- |
@@ -166,7 +629,7 @@ node backend/dist/main.js --worker-outbox --worker-recovery
 node backend/dist/main.js --worker
 ```
 
-## Commands
+### Commands
 
 From the repository root:
 
@@ -183,7 +646,7 @@ From the repository root:
 | `npm run dev:frontend-app` | Start the Next.js dashboard on port 3001 |
 | `npm run dev:all` | Start the backend and frontend together |
 | `npm run build` / `lint` / `test` / `test:e2e` | Build, lint and test the backend |
-| `npm run test:load:smoke` / `test:load:normal` / `test:load:stress` / `test:load:spike` / `test:load:idempotency` / `test:load:inventory` / `test:load:e2e` | Run native k6 load-test scenarios against the shared API with unique run data (requires the `k6` binary; see [Load testing](#load-testing)) |
+| `npm run test:load:smoke` / `test:load:normal` / `test:load:stress` / `test:load:spike` / `test:load:idempotency` / `test:load:inventory` / `test:load:e2e` | Run native k6 load-test scenarios against the shared API with unique run data (requires the `k6` binary; see [Testing and Benchmark Results](#testing--benchmark-results)) |
 | `npm run prisma:deploy --prefix backend` | Apply committed migrations |
 | `npm run db:seed` | Insert deterministic sample customers, products and inventory |
 | `npm run build:frontend-app` | Production build of the dashboard |
@@ -214,7 +677,7 @@ Running the seed again does not duplicate customers or products and does not res
 
 `POST /api/v1/seed-data` is public and does not require a Bearer token. It accepts `customerCount`, `productCount`, `orderCount` (defaults 100/40/300) and `clearExistingData` (default false), then asynchronously appends Persian automotive demonstration data through the existing customer, product and order workflows. `GET /api/v1/seed-data/status` reports progress and the last result. A destructive reset requires a direct loopback request plus `X-Confirm-Reset: true`; forwarded IP headers are not trusted. Concurrent generation returns HTTP 409 and repeated calls are rate limited. Full payment and fulfillment across all 14 tables needs a process that is running the workers, such as `--all`.
 
-## Configuration
+### Environment and local infrastructure
 
 All configuration lives in the root `.env` file. See [`.env.example`](.env.example) for every variable. Variables already set in the environment override the file, and the application refuses to start when required values are missing or invalid. The current `.env.example` uses fixed local demonstration credentials (`orderflow` for local services and the local Grafana account) and a fixed development JWT secret; `infra:init` only auto-generates values for entries that are blank or still set to `change-me`. Replace these values for any non-local deployment.
 
@@ -228,29 +691,14 @@ RabbitMQ uses the default vhost `/`. `RABBITMQ_VHOST` exists in `.env.example`/v
 | RabbitMQ | `5672` |
 | RabbitMQ management UI | [`15672`](http://localhost:15672) |
 
-`POST /api/v1/orders` uses a Redis fixed-window limit (`ORDER_CREATE_RATE_LIMIT` requests per `ORDER_CREATE_RATE_LIMIT_WINDOW_MS`, default 30 per 60 seconds) keyed by the TCP client address. Unverified proxy headers such as `X-Forwarded-For` are ignored. The API returns HTTP 429 when the limit is exceeded. Rate limiting is not used for idempotency. If Redis is unavailable, the limiter fails open: order creation continues and PostgreSQL remains the source of idempotency.
+Infrastructure ports bind to `127.0.0.1` by default. Sign in to the RabbitMQ management UI with `RABBITMQ_USER` and `RABBITMQ_PASSWORD` from `.env`. The infrastructure Compose file is [`deploy/infra/docker-compose.yml`](deploy/infra/docker-compose.yml) and reads credentials from the root `.env`.
 
-## Authentication
+PostgreSQL and RabbitMQ store their credentials in their volumes on first start. If you change those passwords later, update them inside the service before running `npm run infra:up`:
 
-This MVP adds customer authentication only. Signup and login issue a JWT access token. Send it as `Authorization: Bearer <accessToken>`. Health endpoints, signup, login, forgot-password, reset-password, service metadata, `POST /api/v1/seed-data`, `GET /api/v1/seed-data/status` and local API docs stay public. Other HTTP APIs require a valid token.
-
-`JWT_SECRET` must be at least 32 characters. `JWT_EXPIRES_IN` defaults to `24h` and cannot exceed `7d`. Tokens use HS256. The payload contains `sub` with the customer ID and `tv` with the Redis token version. Passwords are stored as Argon2id hashes on the existing `customers` table. Customers created by the original seed or customer APIs keep a null hash and cannot log in until a password is set by signup of a new account. Signup requires first name, last name, phone and password. Signup never attaches a password to an existing phone.
-
-Login uses phone and password. Login, signup, forgot-password and reset-password reuse the Redis fixed-window limiter (`AUTH_LOGIN_RATE_LIMIT`, `AUTH_SIGNUP_RATE_LIMIT`, `AUTH_RATE_LIMIT_WINDOW_MS`). If that Redis limiter is unavailable, authentication endpoints return HTTP 503 instead of skipping the limit. Invalid login always returns the same `Invalid phone or password` message.
-
-Password reset is simulated. `POST /api/v1/auth/forgot-password` stores an HMAC of a 6-digit OTP in Redis for 120 seconds and writes `Simulated SMS OTP phone=... otp=...` to the application log. Reviewers can retrieve the code from local backend logs or `docker compose --env-file .env -f deploy/apps/docker-compose.yml logs backend`. Simulation stays enabled in Docker even though the container sets `NODE_ENV=production`. No real SMS provider is integrated. The OTP is single-use, limited to 5 failed attempts, and consumed before the password update so concurrent reuse is impossible. If the later password write fails, request a new OTP.
-
-Successful password reset increments `auth:tokenver:{customerId}` in Redis and sets an 8-day expiry on that key. Existing tokens with an older `tv` are rejected. Redis AOF is enabled and the eviction policy is `noeviction`. This does not guarantee revocation after Redis data loss: a missing key is treated as version `0`. If Redis cannot be reached, JWT validation returns HTTP 503 instead of treating the token as version `0`. Password reset returns HTTP 503 when session invalidation fails.
-
-The dashboard token stays in `localStorage`. There are no cookies, refresh tokens or session tables.
-
-To create an optional demonstration customer, set both `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` in `.env`, then run `npm run db:seed`. Seed creates that customer only when the phone is unused. Repeated seed runs do not change an existing customer or password hash.
-
-The dashboard stores the access token in `localStorage` under `orderflow_access_token`. Logout is client-side: it removes the token, clears cached dashboard data and returns to `/login`. There is no logout API or token blacklist. Previously issued tokens stay valid until they expire or a password reset increments the Redis token version.
-
-LocalStorage tokens are exposed to XSS. Authenticated customers share the same demonstration dashboard. This is not customer-level authorization and is not suitable for production customer data. Split worker deployments must include `--worker-recovery`. Fulfillment consumers ACK a delivery that finds an item already `PROCESSING`, including an expired lease, because PostgreSQL recovery owns that durable state. The recovery worker is required; without it those items would stay `PROCESSING`.
-
-The payment consumer runs only in `--worker-payment`, `--worker` and `--all`. Payment recovery runs only in `--worker-recovery`, `--worker` and `--all`. The digital consumer runs only in `--worker-digital`, `--worker` and `--all`. The subscription consumer runs only in `--worker-subscription`, `--worker` and `--all`. The physical consumer runs only in `--worker-physical`, `--worker` and `--all`. Fulfillment recovery runs only in `--worker-recovery`, `--worker` and `--all` and recovers DIGITAL and SUBSCRIPTION items. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. `--all` and `--worker` start the physical consumer and the recovery worker in the same process; `--worker` omits the HTTP API. Backend-only mode (including the no-flag default) does not consume payment or fulfillment messages and schedules no recovery work. Each consumer and recovery cron is registered once in a process, even when several worker flags are combined.
+```bash
+docker exec -it orderflow-postgres psql -U orderflow -c '\password orderflow'
+docker exec orderflow-rabbitmq rabbitmqctl change_password orderflow '<new password>'
+```
 
 Physical recovery can be enabled on `--all`, `--worker` or on the standalone recovery worker:
 
@@ -260,117 +708,8 @@ PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --worker
 PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --worker-recovery
 ```
 
-The consumer acknowledges a RabbitMQ delivery only after a durable payment outcome, a confirmed retry or dead-letter transfer, or a PostgreSQL recovery state that owns the remaining work. Defaults:
 
-| Variable | Default |
-| --- | --- |
-| `PAYMENT_CONSUMER_PREFETCH` | `10` |
-| `PAYMENT_PROVIDER_TIMEOUT_MS` | `5000` |
-| `PAYMENT_PROCESSING_LEASE_MS` | `60000` |
-| `PAYMENT_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RETRY_DELAY_MS` | `10000` |
-| `PAYMENT_RETRY_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
-| `PAYMENT_RECOVERY_BATCH_SIZE` | `100` |
-| `PAYMENT_RECOVERY_CONCURRENCY` | `10` |
-| `PAYMENT_RECONCILIATION_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RECONCILIATION_BASE_DELAY_MS` | `10000` |
-| `PAYMENT_RECONCILIATION_MAX_DELAY_MS` | `60000` |
-| `PAYMENT_LOCK_TTL_MS` | `15000` |
-| `PAYMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
-| `PAYMENT_SIMULATION_SUCCESS_RATE` | `80` |
-| `PAYMENT_SIMULATION_FAILURE_RATE` | `15` |
-| `PAYMENT_SIMULATION_TIMEOUT_RATE` | `5` |
-
-Digital and subscription fulfillment share these defaults:
-
-| Variable | Default |
-| --- | --- |
-| `FULFILLMENT_CONSUMER_PREFETCH` | `20` |
-| `FULFILLMENT_PROCESSING_LEASE_MS` | `30000` |
-| `FULFILLMENT_MAX_ATTEMPTS` | `3` |
-| `FULFILLMENT_RETRY_BASE_DELAY_MS` | `5000` |
-| `FULFILLMENT_RETRY_MAX_DELAY_MS` | `60000` |
-| `FULFILLMENT_TRANSPORT_RETRY_DELAY_MS` | `10000` |
-| `FULFILLMENT_TRANSPORT_MAX_RETRIES` | `5` |
-| `FULFILLMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
-| `FULFILLMENT_RECOVERY_BATCH_SIZE` | `100` |
-| `FULFILLMENT_RECOVERY_CONCURRENCY` | `10` |
-| `FULFILLMENT_LOCK_TTL_MS` | `15000` |
-| `FULFILLMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
-| `PHYSICAL_RECOVERY_ENABLED` | `false` |
-| `FULFILLMENT_PENDING_RECOVERY_GRACE_MS` | `60000` |
-| `FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS` | `4` |
-| `MANUAL_RETRY_ADDITIONAL_ATTEMPTS` | `3` |
-| `MANUAL_RETRY_MAX_TOTAL_ATTEMPTS` | `12` |
-| `POSTGRES_POOL_MAX` | `10` |
-| `REDIS_DB` | `0` |
-
-Each process opens at most `POSTGRES_POOL_MAX` connections. The default Compose deployment runs one API process and six always-on workers (`payment`, `digital`, `subscription`, `physical`, `outbox`, `recovery`), so the default budget is about 70 connections plus administration. Each worker remains independently scalable. PostgreSQL 16 defaults to `max_connections=100`. Prefetch and recovery concurrency wait on those pooled connections; they do not each need a dedicated connection. Transaction timeout for dashboard aggregation is 15 seconds. Pool acquisition timeout defaults to 5 seconds.
-
-The persisted order item `maxAttempts` is the business retry limit. `FULFILLMENT_MAX_ATTEMPTS` is applied only when new items are created. Transport retries use RabbitMQ and do not increment business attempts.
-
-## Manual fulfillment retry
-
-Paid orders with eligible `FAILED` items can be retried without charging the customer again:
-
-```http
-POST /api/v1/orders/:id/retry
-POST /api/v1/orders/:id/items/:itemId/retry
-```
-
-Both endpoints require a Bearer token and return HTTP 202 when retry work is scheduled. HTTP 202 means the retry was accepted, not that fulfillment has completed. HTTP 404 is returned for a missing order or an item that does not belong to the order. HTTP 409 is returned when retry is not allowed or no eligible failed items exist.
-
-An item is eligible only when the order is not `CANCELLED` or `COMPLETED`, payment is `SUCCEEDED`, the item is `FAILED`, the failure reason is not an integrity error, persisted fulfillment effects are consistent, and the lifetime attempt limit has not been reached. `INSUFFICIENT_INVENTORY` is eligible. `RETRY_PENDING` items stay with automatic recovery. Completed, cancelled, pending and processing items are not retried.
-
-Retry scheduling runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Eligible items move from `FAILED` to `PENDING`. Attempts are never reset. `maxAttempts` becomes `min(max(currentMaxAttempts, currentAttempts + MANUAL_RETRY_ADDITIONAL_ATTEMPTS), MANUAL_RETRY_MAX_TOTAL_ATTEMPTS)` and is never lowered. The worker increments attempts only after it claims the item. Each scheduled item writes a `RETRY_SCHEDULED` event with `trigger: MANUAL` and a new fulfillment outbox event whose `expectedAttempts` equals the current attempts value.
-
-Concurrent duplicate requests are rejected with HTTP 409 rather than replaying the original response. The first successful request moves the item to `PENDING`; later requests observe that status and stop. Successful digital entitlements, subscription activations, reservations and shipments are left unchanged. Payment retry and refunds are outside this phase.
-
-## Order cancellation
-
-Unpaid orders can be cancelled before payment processing starts:
-
-```http
-POST /api/v1/orders/:id/cancel
-```
-
-The endpoint requires a Bearer token and returns HTTP 200 with the current order details. HTTP 200 is also returned when the order is already cancelled. HTTP 404 is returned for a missing order. HTTP 409 is returned when cancellation is no longer allowed.
-
-Cancellation is allowed only when the order is `PENDING`, the payment is `PENDING` with zero attempts, payment processing has never started, every item is still `PENDING`, and no fulfillment effects exist. Processing, successful, failed, timed-out, paid, completed and partially failed orders are rejected. Paid orders cannot be cancelled because refunds are outside this MVP.
-
-Cancellation runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Items are locked in ascending id order. The payment is marked `CANCELLED` rather than `FAILED`. Amount, reference, attempts and audit history are preserved. One `ORDER_CANCELLED` event is recorded. Duplicate and concurrent requests return the existing cancelled state and do not create a second event.
-
-The payment worker and payment recovery use the same parent-order-first lock order. If cancellation commits first, payment never starts. If the payment claim commits first, cancellation returns HTTP 409. Historical `PAYMENT_REQUESTED` outbox events are not deleted. Delayed or duplicate payment messages for a cancelled order are acknowledged as no-ops and are not sent to the DLQ. Cancelled payments are not recovered, reconciled or charged later.
-
-Automatic recovery still owns `RETRY_PENDING` items and expired processing leases. Manual retry is the controlled exception that can reopen a paid `FAILED` or `PARTIALLY_FAILED` order to `PROCESSING`. `OrderFinalizationService` then finalizes the order after workers finish.
-
-Simulation rates must sum to 100. The processing lease must be longer than the provider timeout. Changing the simulation rates while unresolved payments exist may change simulated outcomes unless the hash mapping stays stable. The provider is a deterministic simulator, not a real payment gateway. A real provider must support durable idempotency keys and authoritative status inquiries.
-
-The outbox publisher runs only in `--worker-outbox`, `--worker` and `--all`. It claims pending rows in PostgreSQL, publishes payment and fulfillment events to RabbitMQ with publisher confirms, and marks the row `PUBLISHED` only after a positive confirm. Defaults:
-
-| Variable | Default |
-| --- | --- |
-| `OUTBOX_CRON_EXPRESSION` | `*/1 * * * * *` |
-| `OUTBOX_BATCH_SIZE` | `100` |
-| `OUTBOX_PUBLISH_CONCURRENCY` | `10` |
-| `OUTBOX_LEASE_DURATION_MS` | `60000` |
-| `OUTBOX_MAX_ATTEMPTS` | `10` |
-| `OUTBOX_RETRY_BASE_DELAY_MS` | `1000` |
-| `OUTBOX_RETRY_MAX_DELAY_MS` | `60000` |
-| `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS` | `5000` |
-| `OUTBOX_SHUTDOWN_TIMEOUT_MS` | `30000` |
-
-Startup rejects incompatible combinations, for example a publish concurrency larger than the batch size or a lease that is not longer than the confirm timeout.
-
-Infrastructure ports bind to `127.0.0.1` by default. Sign in to the RabbitMQ management UI with `RABBITMQ_USER` and `RABBITMQ_PASSWORD` from `.env`. The infrastructure Compose file is [`deploy/infra/docker-compose.yml`](deploy/infra/docker-compose.yml) and reads credentials from the root `.env`.
-
-PostgreSQL and RabbitMQ store their credentials in their volumes on first start. If you change those passwords later, update them inside the service before running `npm run infra:up`:
-
-```bash
-docker exec -it orderflow-postgres psql -U orderflow -c '\password orderflow'
-docker exec orderflow-rabbitmq rabbitmqctl change_password orderflow '<new password>'
-```
+The default Compose deployment runs one API and six worker processes. Each process uses `POSTGRES_POOL_MAX=10` by default, so the default connection budget is about 70 plus administration. Pool acquisition defaults to 5 seconds. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code and `true` in `.env.example`. The shared local database is `orderflow`, Redis DB is `0`, and RabbitMQ vhost is `/`.
 
 ## Monitoring & Observability
 
@@ -523,7 +862,31 @@ These dashboards show operational rates, errors, latency, queue depth, worker ou
 
 See [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) for Phase 1, [`docs/application-metrics-report.md`](docs/application-metrics-report.md) for application metrics, [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) for distributed tracing, and [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) for Grafana dashboards. Those dated reports preserve historical phase measurements; where they describe fixed local metrics ports or static local Prometheus targets, the current dynamic file-SD behavior documented in this README and [`docs/architecture.md`](docs/architecture.md) applies.
 
-## Load testing
+## Testing & Benchmark Results
+
+The latest [load report](docs/load-testing-report.md) used an Apple M4 laptop (10 logical CPUs, 24 GB RAM), Node 22.22.3, k6 2.4.0, Docker Desktop, PostgreSQL `orderflow`, Redis DB 0, RabbitMQ `/` and one `--all` backend with a 10-connection Prisma pool. Local load-only rate limits were raised. These are observations, not production capacity or SLA claims. Expected simulated declines, insufficient stock and the deliberate idempotency conflict are not unexpected HTTP failures.
+
+| Latest scenario | Requests | RPS | HTTP p50 / p95 / p99 (ms) | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Smoke | 12 | 10.11 | 4.22 / 22.28 / 29.12 | 9/9 checks |
+| Normal, stable run | 16,900 | 70.25 | 14.30 / 112.18 / 233.46 | 0% unexpected errors |
+| Stress, up to 200 VUs | 64,853 | 179.87 | 64.81 / 294.49 / 503.59 | 0% unexpected errors; 169.15 s outbox drain |
+| Spike | 11,562 | 95.93 | 21.23 / 98.53 / 130.28 | 0% unexpected errors |
+| Idempotency, 100-way burst | 108 | 20.88 | 118.88 / 165.91 / 168.20 | 1 create, 99 replays, 1 expected conflict |
+| Inventory, 100-way burst | 206 | 12.36 | 15.85 / 219.94 / 226.97 | 15 confirmed units from stock 15; no negative stock |
+| End-to-end, four order types | 19 | 8.95 | 13.46 / 25.84 / 40.25 | 3 completed, 1 expected payment failure |
+
+The two earlier normal-load attempts exceeded their unexpected-error threshold during simultaneous shared-infrastructure restarts (1.15% and 2.14%); the initiator was not identified. They are retained in the full report, not folded into the stable result. Sustained stress saturated the shared 10-connection pool and built roughly 9,300 pending outbox events. Split workers were not benchmarked.
+
+| Existing verification evidence | Recorded result and limit |
+| --- | --- |
+| Final verification (1 January 2027) | The focused metrics-server test passed **2/2** with localhost access outside the restricted sandbox. The complete backend unit suite then passed **311/311** (51/51 files). The earlier sandboxed 310/311 run failed only when its localhost connection returned `EPERM`. |
+| Backend E2E and combined total | **Not run in this final verification.** The E2E configuration targets shared PostgreSQL `orderflow`, and a cleanup in `pending-recovery-budget.e2e-spec.ts` deletes `processed_messages` by consumer name; running it could remove existing records, contrary to the no-deletion constraint. The earlier [Phase 4 preflight](docs/final-reliability-verification.md#preflight-and-coverage-review) records **182 E2E tests passed** from Phase 1. **493/493** is the arithmetic sum of the current 311 unit passes and that earlier 182 E2E result, not a current combined-suite verification. |
+| Static checks/builds | Backend typecheck, lint and production build passed in the historical run; frontend typecheck, lint and production build passed after Phase 5 fixes (23 routes). |
+| Dependency vulnerability checks (1 January 2027) | Read-only `npm audit --prefix backend --json` and `npm audit --prefix frontend-app --json` both exited 0 and reported **0 vulnerabilities** in every severity category. This verifies npm dependency audit results, not a full application security audit. Historical findings remain in the [reliability report](docs/final-reliability-verification.md). |
+| Clean source | Latest Phase 7 lockfile installation and runtime smoke passed. Docker image builds were blocked by Docker Hub connectivity; empty-database migration remained unverified. |
+| Live resilience | Phase 4 Redis, RabbitMQ and PostgreSQL outages; payment worker and outbox termination; valid duplicate delivery; shutdown and expired-lease recovery passed their recorded checks. PostgreSQL outage produced an `/auth/me` 500. |
+| Frontend | Phase 5 production browser review passed for reviewed routes after hydration/image fixes. Global Events page still returned 404; cancel-dialog UI was mocked, not a live cancellation execution. |
 
 Native k6 scenarios live in [`load-tests/`](load-tests/README.md). k6 is a standalone binary (not an npm dependency); install it separately, for example `brew install k6`. No application code, schema, or runtime dependency changes are required.
 
@@ -545,7 +908,52 @@ BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
 BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
 ```
 
-## Project structure
+## Design Decisions & Trade-offs
+
+| Decision | Rationale and benefit | Cost or alternative |
+| --- | --- | --- |
+| Modular monolith, independently executable roles | Shared model and transactions keep the MVP coherent while processes scale by role. | More shared-code coupling than separate services; splitting later needs explicit contracts. |
+| PostgreSQL + Prisma with targeted SQL | Prisma handles model access; SQL row locks/conditional updates protect concurrent state. | DB contention/pool size constrain throughput; optimistic in-memory locks would not be durable. |
+| RabbitMQ and transactional outbox | API returns quickly; business row and publication intent commit atomically. | At-least-once publication and relay backlog; direct API-to-broker dual write could lose work. |
+| Redis as supplementary coordinator | Short locks reduce duplicate contention; cache and limits protect read/edge traffic. | Redis may be unavailable; correctness therefore stays in SQL. |
+| Leases, tokens and bounded retries | A crashed worker can be reclaimed and stale owners are rejected. | Timeout tuning and reconciliation are operational obligations; infinite requeue would hide failures. |
+| Separate fulfillment processors | Each item type owns its side effect and uniqueness rule. | More queues/workers; one generic processor would blur invariants. |
+| Retain successful effects on partial failure | Makes local simulation and audit history explicit without unsafe rollback of delivered effects. | Production needs refund/compensation policy; no automatic refund here. |
+| Integer Toman amounts | Exact price and total arithmetic with PostgreSQL BIGINT. | Currency/unit conversion must be explicit at real provider boundaries. |
+| Shared local infrastructure | Easier demonstration and end-to-end observation. | Test isolation is weaker and local resource contention affects benchmarks. |
+
+The simulator derives outcomes deterministically from a payment reference. It does not prove external exactly-once charging; a real provider needs an idempotency key and authoritative status inquiry. `PaymentProviderService` states this boundary.
+
+## Assumptions & Known Limitations
+
+### Accepted MVP/demo decisions
+
+- Authenticated users share a demonstration dashboard and cross-customer visibility; no customer-level isolation or complete RBAC exists. Shared operational endpoints follow the same model. These choices are for controlled evaluation, not production data.
+- Payment, shipping and SMS are simulated. OTP codes are logged for local evaluation. Local `.env.example` contains demonstration credentials and a development JWT secret; replace them outside the controlled demo.
+- Successful fulfillment actions remain after partial failure. No automatic refund, financial compensation or release of a confirmed shipment exists. Cancellation is limited to unpaid, unstarted orders; manual retry is limited to eligible paid failed items.
+- The seed API is public for evaluator convenience, subject to rate limiting, concurrent-generation rejection and loopback-plus-confirmation for destructive reset.
+- Final verification used one shared PostgreSQL `orderflow` database, Redis DB 0 and RabbitMQ default vhost `/`. Dependency remediation has been scoped to npm vulnerability findings rather than a full production security audit.
+
+### Technical limits and observed behavior
+
+- Dead-letter queues require manual inspection/replay. There is no global order-events list API; per-order event history is available through order detail. The dashboard Events page therefore returns 404.
+- Jaeger uses in-memory trace storage. Dashboard cache may briefly lag. Redis token-version loss can restore version-zero JWT validity; localStorage tokens remain exposed to XSS.
+- Pending-fulfillment recovery emitted redundant outbox requests under backlog (122 in the Phase 4 failure run, 57 during the latest stress drain). Consumers deduplicated effects, but this amplifies traffic.
+- In the latest 200-VU stress run, the 10-connection pool and outbox relay were bottlenecks. The local measurements do not establish split-deployment or production capacity.
+- During PostgreSQL outage, `/auth/me` returned a generic HTTP 500 rather than a dependency-specific 503. Two interrupted load attempts coincided with coordinated infrastructure restarts whose initiator was not identified.
+- Physical lease effects were covered by E2E tests but not re-injected in the Phase 4 live outage run; the frontend cancellation dialog was checked with a mocked pending order.
+
+Before production use, add resource authorization/RBAC, secrets management, provider-backed idempotent payments and refunds, shipping/SMS integrations, durable trace storage, DLQ operations, stronger deployment isolation, and load-tuned pools/outbox capacity. These are future requirements, not claims of implemented behavior.
+
+### Verification gaps
+
+- The current backend E2E suite was not run for Code Freeze: it targets the shared `orderflow` database and includes cleanup capable of deleting existing processed-message records. The recorded 182/182 E2E result is from the earlier Phase 1 suite.
+- Latest clean-source Docker image builds were blocked by external Docker Hub connectivity. Historical Docker builds passed, but they do not verify the latest clean copy.
+- Applying the complete migration chain to a fresh empty database was not independently verified.
+- Clean-copy Prometheus file-SD target discovery had a bind-mount limitation; existing local discovery behavior does not prove that clean-copy path.
+- Process shutdown was not independently confirmed during the sandbox-restricted final Git review. Earlier live graceful shutdown checks are separate evidence.
+
+## Project Structure & References
 
 ```text
 .
@@ -571,7 +979,7 @@ BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
 
 Read the [architecture notes](docs/architecture.md) for details on process roles, payment processing, the transactional outbox, messaging, locking and graceful shutdown.
 
-## Reports and historical records
+### Detailed reports and historical evidence
 
 [`docs/architecture.md`](docs/architecture.md) is the current technical design reference. The remaining documents are dated verification reports that preserve their measured results, failures and limitations at the time of each phase:
 
