@@ -7,12 +7,40 @@ services:
     restart: unless-stopped
     environment:
       MONITORING_MODE: ${MONITORING_MODE:-docker}
+      MONITORING_WORKER_MODE: ${MONITORING_WORKER_MODE:-unified}
+      MONITORING_WORKER_SERVICES: ${MONITORING_WORKER_SERVICES:-worker-payment,worker-digital,worker-subscription,worker-physical,worker-outbox,worker-recovery}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         case "$${MONITORING_MODE:-docker}" in
           local) cfg=/etc/prometheus/prometheus.yml ;;
-          docker) cfg=/etc/prometheus/prometheus.docker.yml ;;
+          docker)
+            case "$${MONITORING_WORKER_MODE:-unified}" in
+              unified) cfg=/etc/prometheus/prometheus.docker.yml ;;
+              independent)
+                cfg=/etc/prometheus/prometheus.docker-independent.yml
+                targets=/tmp/orderflow-worker-targets.json
+                old_ifs=$$IFS
+                IFS=,
+                set -- $${MONITORING_WORKER_SERVICES}
+                IFS=$$old_ifs
+                [ "$$#" -gt 0 ] || { echo "MONITORING_WORKER_SERVICES cannot be empty" >&2; exit 1; }
+                printf '[' > "$$targets"
+                separator=''
+                seen='|'
+                for worker in "$$@"; do
+                  case "$$worker" in
+                    worker-payment|worker-digital|worker-subscription|worker-physical|worker-outbox|worker-recovery) ;;
+                    *) echo "Invalid worker service: $$worker" >&2; exit 1 ;;
+                  esac
+                  case "$$seen" in *"|$$worker|"*) continue ;; esac
+                  seen="$${seen}$$worker|"
+                  printf '%s{"targets":["%s:9100"],"labels":{"process":"%s"}}' "$$separator" "$$worker" "$${worker#worker-}" >> "$$targets"
+                  separator=,
+                done
+                printf ']' >> "$$targets" ;;
+              *) echo "MONITORING_WORKER_MODE must be unified or independent" >&2; exit 1 ;;
+            esac ;;
           *) echo "MONITORING_MODE must be local or docker" >&2; exit 1 ;;
         esac
         exec /bin/prometheus --config.file="$$cfg" --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d

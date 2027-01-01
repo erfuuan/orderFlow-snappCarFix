@@ -304,16 +304,16 @@ env PORT=3100 NODE_ENV=test \
 
 # 3. Validate scripts (optional) and run scenarios sequentially
 k6 inspect load-tests/scenarios/smoke.js
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:smoke
-BASE_URL=http://localhost:3100/api/v1 VUS=50 DURATION=2m npm run test:load:normal
+BASE_URL=http://localhost:3100/api/v1 npm run test:load -- smoke
+BASE_URL=http://localhost:3100/api/v1 VUS=50 DURATION=2m npm run test:load -- normal
 # Wait for async backlog/outbox to drain between capacity runs (queries below)
-BASE_URL=http://localhost:3100/api/v1 MAX_VUS=200 npm run test:load:stress
+BASE_URL=http://localhost:3100/api/v1 MAX_VUS=200 npm run test:load -- stress
 # Wait for async backlog/outbox to drain before the next capacity run (queries below)
-BASE_URL=http://localhost:3100/api/v1 VUS=10 MAX_VUS=100 npm run test:load:spike
+BASE_URL=http://localhost:3100/api/v1 VUS=10 MAX_VUS=100 npm run test:load -- spike
 # Wait for async backlog/outbox to drain before the consistency/flow scenarios
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:idempotency
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:inventory
-BASE_URL=http://localhost:3100/api/v1 npm run test:load:e2e
+BASE_URL=http://localhost:3100/api/v1 npm run test:load -- idempotency
+BASE_URL=http://localhost:3100/api/v1 npm run test:load -- inventory
+BASE_URL=http://localhost:3100/api/v1 npm run test:load -- e2e
 ```
 
 Optional summary capture (outside version-controlled trees, e.g. ignored `load-tests/results/`):

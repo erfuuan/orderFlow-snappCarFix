@@ -200,9 +200,9 @@ The image already sets `JAEGER_LISTEN_HOST=0.0.0.0`, so the Collector can reach 
 Commands run from the repository root:
 
 ```bash
-npm run monitoring:config
+docker compose --env-file .env -f deploy/monitoring/docker-compose.yml config
 npm run monitoring:up
-npm run monitoring:ps
+npm run monitoring:status
 ```
 
 `monitoring:config` rendered the monitoring Compose project, the four pinned images, host binds on `127.0.0.1`, the shared external `orderflow-network`, and the two named volumes.

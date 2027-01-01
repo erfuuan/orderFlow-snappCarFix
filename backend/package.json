@@ -27,6 +27,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
+    "migrate:dev": "node scripts/deploy-dev-migrations.mjs",
     "db:seed": "prisma db seed",
     "postinstall": "prisma generate"
   },

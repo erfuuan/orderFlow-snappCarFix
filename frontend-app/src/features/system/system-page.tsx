@@ -5,7 +5,6 @@ import { useTranslations } from "next-intl";
 import { PageHeader } from "@/components/shared/page-header";
 import { ErrorState, PageSkeleton, UnavailableValue } from "@/components/shared/states";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { API_CHECKLIST } from "@/lib/api-checklist";
 import { getSystemSnapshot } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { formatNumber } from "@/lib/money";
@@ -93,18 +92,6 @@ export function SystemPage() {
                   : tCommon("unavailable"),
             })}
           </p>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader><CardTitle>{t("checklist")}</CardTitle></CardHeader>
-        <CardContent className="space-y-2 text-sm">
-          {API_CHECKLIST.map((item) => (
-            <div key={`${item.method}-${item.path}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-3 py-2">
-              <span className="ltr font-mono text-xs">{item.method} {item.path}</span>
-              <span>{t(`checklistPurpose.${item.purposeKey}`)}</span>
-              <span className={item.exists ? "text-success" : "text-warning"}>{item.exists ? t("available") : t("notImplemented")}</span>
-            </div>
-          ))}
         </CardContent>
       </Card>
     </div>

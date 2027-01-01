@@ -106,6 +106,9 @@ export class MetricsServerService implements OnApplicationBootstrap, OnApplicati
   }
 
   private async register(port: number): Promise<void> {
+    // Docker Prometheus scrapes service DNS names. File discovery is only for
+    // host processes, whose ephemeral metrics ports must be registered.
+    if (process.env.MONITORING_MODE === 'docker') return;
     const directory = this.targetsDirectory();
     await mkdir(directory, { recursive: true });
     await this.removeStaleRegistrations(directory);

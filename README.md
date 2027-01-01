@@ -64,9 +64,9 @@ The [original assignment](Backend%20System%20Design%20Hiring%20Task%20-%20Order%
 | SQL transactions, locks, idempotent consumers, inventory safety | Four concrete examples below; 100-way inventory and duplicate-delivery tests | Verified by existing tests and local load run |
 | Short Redis lock, caching, rate limiting | Redis service, dashboard cache, order/auth limits; unit and E2E tests | Implemented; Redis outage behavior verified |
 | At-least-once RabbitMQ, crash recovery, delayed/duplicate messages | Outbox, publisher confirms, leases, recovery, retry/DLQ; E2E and live failure tests | Verified for tested scenarios; no exactly-once delivery claim |
-| Data model, migrations, safe money, constraints and indexes | Prisma schema and committed migrations; `BIGINT` Toman snapshots and SQL checks | Implemented; fresh empty-database migration **not independently verified** |
+| Data model, migrations, safe money, constraints and indexes | Prisma schema and consolidated initial migration; `BIGINT` Toman snapshots and SQL checks | Implemented; isolated initial-migration schema equivalence verified |
 | Load/failure scenarios, partial-effect policy | k6 seven-scenario run and live outage/worker-crash run; retained successful effects | Verified in local setup; backlog amplification remains |
-| README/local setup, API docs or collection, architecture/sequence diagrams | This README, Swagger/Scalar, Postman collection, Mermaid diagrams | Implemented; Docker image build blocked in latest clean-source run |
+| README/local setup, API docs or collection, architecture/sequence diagrams | This README, Swagger/Scalar, Postman collection, Mermaid diagrams | Implemented; both deployment modes verified in the later isolated run |
 | Logs, metrics, tracing and health | Pino, Prometheus, OTLP/Jaeger, liveness/readiness | Implemented and covered by dated reports |
 | UI, real payment/shipping/SMS integrations | UI is optional and supplied; integrations are explicitly simulated | Optional / accepted MVP scope |
 
@@ -85,35 +85,54 @@ The [original assignment](Backend%20System%20Design%20Hiring%20Task%20-%20Order%
 
 ## Quick Start & Installation
 
-Node.js 22.22.3, Docker Compose v2 and the committed lockfiles are required. Run these commands from the repository root. `npm ci --prefix backend` runs `prisma generate` through `postinstall`; the explicit generation command is safe if the client must be regenerated.
+Use Node.js 22.22.3 and Docker Compose v2. Run commands from the repository root. The two methods are independent. The commands below use the default ports and named Docker resources; inspect existing `orderflow-*` volumes, containers, and network before starting a new installation. Use isolated names and ports if they belong to another installation.
+
+### Method 1: Local Development
+
+The applications run on the host. PostgreSQL, Redis, RabbitMQ, and monitoring run in Docker.
+
+```bash
+npm run infra:init          # mandatory: create .env, network, and volumes
+npm run install:all         # mandatory: install both apps and generate Prisma client
+npm run infra:up            # mandatory: wait for healthy infrastructure
+npm run monitoring:up       # optional: Prometheus, Grafana, collector, Jaeger
+npm run seed                # mandatory: development migration preflight/deploy and idempotent demo seed
+npm run dev:backend -- --all # terminal 1: API plus all six worker roles
+npm run dev:frontend-app    # terminal 2: dashboard
+```
+
+The `.env` created by `infra:init` controls credentials and host ports. `npm run seed` and `npm run dev:backend` automatically run the development migration preflight and `prisma migrate deploy`; applied migrations are skipped. `npm run prisma:generate --prefix backend` regenerates the Prisma client if necessary. `npm run dev:all` is an alternative combined command for the API and frontend, but starts the backend without `--all`; start workers separately for processing. Stop the foreground applications with Ctrl+C, then run `npm run monitoring:down` and `npm run infra:down` if this installation owns those resources. These down commands leave named volumes intact.
+
+### Method 2: Fully Dockerized Deployment
+
+Docker Compose v2 and npm for invoking root scripts are the only host prerequisites. Backend and frontend dependencies are installed inside multi-stage image builds; no host `node_modules` is needed. Before startup, set `MONITORING_MODE=docker` and leave `MONITORING_WORKER_MODE=unified` in the `.env` created by `infra:init`.
 
 ```bash
 npm run infra:init
-npm ci --prefix backend
-npm ci --prefix frontend-app
+# Edit .env: set MONITORING_MODE=docker and MONITORING_WORKER_MODE=unified.
 npm run infra:up
-npm run prisma:generate --prefix backend  # optional after npm ci; required if generated client is absent
-npm run prisma:deploy --prefix backend
-npm run db:seed                       # optional sample catalog and inventory
-npm run dev:backend -- --all          # terminal 1: API, outbox, all consumers and recovery
-npm run dev:frontend-app              # terminal 2: dashboard
-npm run monitoring:up                 # optional, terminal 3 after infrastructure starts
-```
-
-Run the last three long-running commands in separate terminals. `npm run dev:backend` with no flag starts **API only**. Orders commit, but payment and fulfillment wait until workers start. `--all` is the complete local demonstration; `--worker` starts all workers without HTTP; `--worker-payment`, `--worker-digital`, `--worker-subscription`, `--worker-physical`, `--worker-outbox` and `--worker-recovery` allow separate processes. Physical recovery requires `PHYSICAL_RECOVERY_ENABLED=true` (set in `.env.example`; code default is `false`). Do not run both `--all` and the separate workers against the same local installation unless testing horizontal concurrency.
-
-Open the dashboard at <http://localhost:3001>, API docs at <http://localhost:3000/api/v1/docs-swagger>, RabbitMQ management at <http://localhost:15672>, and optional Prometheus, Grafana and Jaeger at ports 9090, 3002 and 16686. Service credentials come from the local `.env`; no reusable password is printed here. Sign up through `/signup`, or set `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before `npm run db:seed`, then log in. For evaluation: create a mixed order in the dashboard or Postman, note the immediate `PENDING` response, poll order detail until payment and items settle, inspect its event history and fulfillment records, then use a limited-stock product to observe a failed item and manual retry after restock. The root `dev:all` script starts API-only plus frontend, so use the two explicit commands above for full processing.
-
-Infrastructure and application containers use the shared `orderflow-network`. For a split Docker application, apply migrations first, then `npm run app:up`; image builds were blocked by Docker Hub connectivity in the latest clean-source check. The local Node.js startup path was verified. See [Verification gaps](#verification-gaps).
-### Run everything in Docker
-
-Infrastructure must already be healthy (`infra:up`). The application Compose file joins the shared external `orderflow-network` and does not start PostgreSQL, Redis or RabbitMQ itself. After migrations are applied, start the API and each worker in its own container:
-
-```bash
+npm run monitoring:up  # optional; start before applications to capture startup traces
+docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup build --pull=false migrate
+docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup run --rm migrate
+docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup run --rm migrate npx prisma db seed
 npm run app:up
 ```
 
-All Docker Compose projects (`deploy/infra`, `deploy/apps` and `deploy/monitoring`) attach every container to the single external network `orderflow-network`. `infra:up`, `app:up` and `monitoring:up` create that network automatically when it is missing. Service names remain resolvable on the shared network (for example `postgres`, `redis`, `rabbitmq`, `backend`, `worker-payment`, `prometheus` and `jaeger`), so Prometheus scraping and inter-service communication use the same DNS names as before. Existing host port mappings are unchanged.
+The `migrate` profile uses the backend build stage with Prisma CLI and `tsx`. It does not start with `app:up`; the API and default unified worker use the pruned production image. The migration and seed commands were verified against a fresh isolated database. For a populated database with the former 14-migration history, follow the baseline procedure in [Database Design & ERD](#database-design--erd) before applying the consolidated migration. Stop with `npm run app:down`, `npm run monitoring:down`, and `npm run infra:down`; these commands leave named volumes intact.
+
+The default [`deploy/apps/docker-compose.yml`](deploy/apps/docker-compose.yml) runs one `--worker` container for all six roles. The complete individual worker definitions remain commented in that file. To switch, run `npm run app:down`, comment out the unified `worker` service, uncomment the required individual services, set `MONITORING_WORKER_MODE=independent` and list exactly the enabled service names in `MONITORING_WORKER_SERVICES` in `.env`, run `npm run monitoring:up` to recreate Prometheus with matching targets, then run `npm run app:up`. Reverse these steps to restore unified mode. Do not run both worker configurations together. A disabled individual service must not remain in the active Prometheus target configuration.
+
+### URLs, verification, and troubleshooting
+
+| Service | Default URL |
+| --- | --- |
+| Frontend login | <http://localhost:3001/login> |
+| API health, liveness, readiness | <http://localhost:3000/api/v1/health>, `/live`, `/ready` |
+| Swagger / Scalar | <http://localhost:3000/api/v1/docs-swagger>, <http://localhost:3000/api/v1/docs-scalar> |
+| RabbitMQ management | <http://localhost:15672> |
+| Prometheus / Grafana / Jaeger | <http://localhost:9090>, <http://localhost:3002>, <http://localhost:16686> |
+
+The default seeded demo customer is `09128880001` / `orderflow`; override `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before seeding. Infrastructure and Grafana credentials are in `.env`. For a smoke check, run `BASE_URL=http://localhost:3000/api/v1 npm run test:load -- smoke` if k6 is installed. Check `npm run infra:status`, `npm run monitoring:status`, and `docker compose --env-file .env -f deploy/apps/docker-compose.yml ps` for container health. If Docker `npm ci` reports a lockfile mismatch, regenerate and commit the matching lockfile with the image's npm version. If registry access times out, retry the build with local base images and inspect the exact failing stage before changing network configuration.
 
 ## System Architecture
 
@@ -143,7 +162,9 @@ The API commits the order, payment, initial event and outbox event together, the
 
 ## Database Design & ERD
 
-The Prisma model is [backend/src/database/schema.prisma](backend/src/database/schema.prisma); committed incremental SQL migrations are under [backend/src/database/migrations/](backend/src/database/migrations/). UUID primary keys identify business rows. Foreign keys use `RESTRICT` or `NO ACTION` so history is not silently deleted. The migration history is applied with `prisma migrate deploy`; seed operations are idempotent and do not reset stock. A fresh empty-database migration run remains unverified.
+The Prisma model is [backend/src/database/schema.prisma](backend/src/database/schema.prisma); the single committed [initial SQL migration](backend/src/database/migrations/20270101000000_init/migration.sql) includes custom CHECK constraints, the outbox claim index, and the payment-reference trigger. UUID primary keys identify business rows. Foreign keys use `RESTRICT` or `NO ACTION` so history is not silently deleted. Apply the initial migration with `prisma migrate deploy` **only to a fresh database**; seed operations are idempotent and do not reset stock. In isolated temporary databases, applying the former 14 migrations and applying the initial migration produced equivalent PostgreSQL catalogs: 14 tables, 135 columns by name and definition, 59 enum values, 65 constraints, 64 indexes, one function, and one trigger. Historical ALTER/DROP operations leave different physical column positions, which are not part of the functional schema.
+
+**Existing databases:** Consolidating the repository files does not rewrite an existing database's `_prisma_migrations` history. Do not run the new initial migration on a database that already has the schema, and do not use `migrate reset` or a data-loss push. First verify the target host, port, database, schema, catalog, and all 14 successful historical migration records. Reconciling that history to the single initial migration requires a reviewed, backed-up baseline procedure; it was not performed on any existing OrderFlow database. Do not run migration commands against a database with the old history until that reconciliation is approved and completed.
 
 ```mermaid
 erDiagram
@@ -581,7 +602,7 @@ Successful password reset increments `auth:tokenver:{customerId}` in Redis and s
 
 The dashboard token stays in `localStorage`. There are no cookies, refresh tokens or session tables.
 
-To create an optional demonstration customer, set both `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` in `.env`, then run `npm run db:seed`. Seed creates that customer only when the phone is unused. Repeated seed runs do not change an existing customer or password hash.
+To create an optional demonstration customer, set both `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` in `.env`, then run `npm run seed`. Seed creates that customer only when the phone is unused. Repeated seed runs do not change an existing customer or password hash.
 
 The dashboard stores the access token in `localStorage` under `orderflow_access_token`. Logout is client-side: it removes the token, clears cached dashboard data and returns to `/login`. There is no logout API or token blacklist. Previously issued tokens stay valid until they expire or a password reset increments the Redis token version.
 
@@ -631,27 +652,20 @@ node backend/dist/main.js --worker
 
 ### Commands
 
-From the repository root:
+From the repository root (public commands):
 
-| Command | Description |
-| --- | --- |
-| `npm ci --prefix backend` / `npm ci --prefix frontend-app` | Recommended reproducible dependency installation from the committed lockfiles (the backend install also runs `prisma generate`) |
-| `npm run install:all` | Convenience `npm install` alias for backend and frontend; use when intentionally updating dependencies rather than for reproducible installs |
-| `npm run network:ensure` | Create the shared `orderflow-network` if it is missing (idempotent) |
-| `npm run infra:init` | Prepare network, volumes and `.env` (idempotent) |
-| `npm run infra:up` / `infra:down` / `infra:restart` / `infra:logs` / `infra:status` / `infra:ps` / `infra:config` | Manage infrastructure containers (data is kept) |
-| `npm run dev:backend` | Start the API only in watch mode |
-| `npm run dev:backend --worker` | Start every worker in watch mode without the API |
-| `npm run dev:backend --all` | Start the API and every worker in watch mode |
-| `npm run dev:frontend-app` | Start the Next.js dashboard on port 3001 |
-| `npm run dev:all` | Start the backend and frontend together |
-| `npm run build` / `lint` / `test` / `test:e2e` | Build, lint and test the backend |
-| `npm run test:load:smoke` / `test:load:normal` / `test:load:stress` / `test:load:spike` / `test:load:idempotency` / `test:load:inventory` / `test:load:e2e` | Run native k6 load-test scenarios against the shared API with unique run data (requires the `k6` binary; see [Testing and Benchmark Results](#testing--benchmark-results)) |
-| `npm run prisma:deploy --prefix backend` | Apply committed migrations |
-| `npm run db:seed` | Insert deterministic sample customers, products and inventory |
-| `npm run build:frontend-app` | Production build of the dashboard |
-| `npm run app:up` / `app:down` | Run the API, workers and frontend in containers |
-| `npm run monitoring:up` / `monitoring:down` / `monitoring:restart` / `monitoring:logs` / `monitoring:status` / `monitoring:ps` / `monitoring:config` | Start, stop, inspect or render the optional monitoring stack |
+| Category | Commands | Purpose |
+| --- | --- | --- |
+| Install | `npm run install:all` | Install backend and frontend dependencies; for reproducible installs use `npm ci --prefix backend` and `npm ci --prefix frontend-app` |
+| Development | `npm run dev:backend -- --all`, `npm run dev:frontend-app`, `npm run dev:all` | Start API/workers with flags, dashboard, or API-only plus dashboard |
+| Build and check | `npm run build`, `npm run lint`, `npm run test`, `npm run test:e2e` | Build and lint both packages; run backend unit or E2E tests |
+| Database | `npm run seed` | Run the development migration preflight and seed sample data |
+| Infrastructure | `npm run infra:init`, `infra:up`, `infra:down`, `infra:logs`, `infra:status`, `infra:restart` | Prepare and manage data services |
+| Monitoring | `npm run monitoring:up`, `monitoring:down`, `monitoring:logs`, `monitoring:status`, `monitoring:restart` | Manage optional observability services |
+| Application containers | `npm run app:up`, `app:down` | Start or stop the API, workers and frontend containers |
+| Load testing | `npm run test:load -- smoke` (also `normal`, `stress`, `spike`, `idempotency`, `inventory`, `e2e`) | Run one native k6 scenario; requires a separate k6 installation |
+
+Internal root scripts: `predev:backend` and `preseed` run the development-only migration preflight automatically before their public commands. `network:ensure` creates the shared Docker network for the relevant `up` commands. Run `npm run prisma:deploy --prefix backend` for an explicit migration deployment, or `npm run db:seed --prefix backend` for a direct backend seed without the root preflight. A dashboard-only production build is `npm run build --prefix frontend-app`.
 
 Inside `backend/`:
 
@@ -667,10 +681,10 @@ Inside `backend/`:
 | `npm run prisma:migrate` / `prisma:deploy` | Create or apply migrations |
 | `npm run db:seed` | Insert idempotent development seed data |
 
-After the infrastructure is up and migrations are applied:
+After the infrastructure is up, development mode can deploy pending migrations and seed in one command:
 
 ```bash
-npm run db:seed
+npm run seed
 ```
 
 Running the seed again does not duplicate customers or products and does not reset inventory counters.
@@ -709,7 +723,7 @@ PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --worker-recove
 ```
 
 
-The default Compose deployment runs one API and six worker processes. Each process uses `POSTGRES_POOL_MAX=10` by default, so the default connection budget is about 70 plus administration. Pool acquisition defaults to 5 seconds. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code and `true` in `.env.example`. The shared local database is `orderflow`, Redis DB is `0`, and RabbitMQ vhost is `/`.
+The default Compose deployment runs one API and one unified worker process. Each process uses `POSTGRES_POOL_MAX=10` by default, so the default connection budget is about 20 plus administration. Pool acquisition defaults to 5 seconds. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code and `true` in `.env.example`. The shared local database is `orderflow`, Redis DB is `0`, and RabbitMQ vhost is `/`.
 
 ## Monitoring & Observability
 
@@ -727,7 +741,7 @@ The stack lives in [`deploy/monitoring/`](deploy/monitoring/) and is managed as 
 ```bash
 npm run monitoring:up
 npm run monitoring:status
-npm run monitoring:ps
+npm run monitoring:status
 npm run monitoring:logs
 npm run monitoring:down
 ```
@@ -759,7 +773,7 @@ Outbox database gauges are collected only by a process that runs the outbox work
 Prometheus runs in Docker, so `localhost` inside that container is not the host.
 
 - Local development: use `MONITORING_MODE=local` (already set in `.env.example`). Prometheus uses [`deploy/monitoring/prometheus/prometheus.yml`](deploy/monitoring/prometheus/prometheus.yml), which discovers OrderFlow processes through `file_sd_configs` over `deploy/monitoring/prometheus/targets/*.json`; this covers `--all`, `--worker` and any standalone worker flags automatically. The old static `prometheus.local-physical.yml` example is not used by the current local config.
-- Split Docker deployment: set `MONITORING_MODE=docker` (the Compose fallback when unset). Prometheus uses [`deploy/monitoring/prometheus/prometheus.docker.yml`](deploy/monitoring/prometheus/prometheus.docker.yml), which scrapes `backend:9100` and the default `worker-*:9100` Compose services, including `worker-physical`. Restart Prometheus after changing `MONITORING_MODE`. Do not scrape the local and Docker files at the same time.
+- Docker deployment: set `MONITORING_MODE=docker`. With `MONITORING_WORKER_MODE=unified`, Prometheus uses [`prometheus.docker.yml`](deploy/monitoring/prometheus/prometheus.docker.yml) to scrape `backend:9100` and `worker:9100`. For individual workers, disable `worker`, enable the required preserved services in [`deploy/apps/docker-compose.yml`](deploy/apps/docker-compose.yml), set `MONITORING_WORKER_MODE=independent`, and list exactly those service names in `MONITORING_WORKER_SERVICES` (comma-separated). Prometheus uses [`prometheus.docker-independent.yml`](deploy/monitoring/prometheus/prometheus.docker-independent.yml) and generates targets only for that list. Run `npm run monitoring:up` after changing the environment so Compose recreates Prometheus. Keep the active worker services and target list in sync; do not run both worker configurations together. Prometheus selects one local or Docker scrape file, so the modes do not duplicate application scrapes.
 
 Inspect targets at [`http://localhost:9090/targets`](http://localhost:9090/targets) or:
 
@@ -833,11 +847,12 @@ Grafana loads four operational dashboards from [`deploy/monitoring/grafana/dashb
 
 These dashboards show operational rates, errors, latency, queue depth, worker outcomes and process resources. They are not a financial ledger. PostgreSQL remains the source of truth for orders, payments and inventory. The Persian RTL application at [`http://localhost:3001`](http://localhost:3001) is the customer-facing demonstration dashboard and is separate from these Grafana views.
 
-`$job` lists currently healthy OrderFlow scrape jobs, so a local `--all` or `--worker` process, optional standalone workers, and a split Docker deployment can use the same JSON. RabbitMQ monitoring uses only the default vhost `/`; test isolation uses run-scoped queue and exchange names. See [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md).
+`$job` lists currently healthy OrderFlow scrape jobs, so a local `--all` or `--worker` process, optional standalone workers, and either Docker worker configuration can use the same dashboard JSON. RabbitMQ monitoring uses only the default vhost `/`; test isolation uses run-scoped queue and exchange names. See [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md).
 
 | Variable | Default |
 | --- | --- |
-| `MONITORING_MODE` | `docker` in Compose when unset; `.env.example` and local `.env` set `local` |
+| `MONITORING_MODE` | `local` for host apps; `docker` for container apps |
+| `MONITORING_WORKER_MODE` | `unified` for the default Docker worker; `independent` for the six optional services |
 | `PROMETHEUS_PORT` | `9090` |
 | `GRAFANA_PORT` | `3002` |
 | `GRAFANA_ADMIN_USER` | `admin` |
@@ -880,32 +895,33 @@ The two earlier normal-load attempts exceeded their unexpected-error threshold d
 
 | Existing verification evidence | Recorded result and limit |
 | --- | --- |
-| Final verification (1 January 2027) | The focused metrics-server test passed **2/2** with localhost access outside the restricted sandbox. The complete backend unit suite then passed **311/311** (51/51 files). The earlier sandboxed 310/311 run failed only when its localhost connection returned `EPERM`. |
-| Backend E2E and combined total | **Not run in this final verification.** The E2E configuration targets shared PostgreSQL `orderflow`, and a cleanup in `pending-recovery-budget.e2e-spec.ts` deletes `processed_messages` by consumer name; running it could remove existing records, contrary to the no-deletion constraint. The earlier [Phase 4 preflight](docs/final-reliability-verification.md#preflight-and-coverage-review) records **182 E2E tests passed** from Phase 1. **493/493** is the arithmetic sum of the current 311 unit passes and that earlier 182 E2E result, not a current combined-suite verification. |
-| Static checks/builds | Backend typecheck, lint and production build passed in the historical run; frontend typecheck, lint and production build passed after Phase 5 fixes (23 routes). |
+| Final clean-copy verification (1 January 2027) | The backend unit suite passed **311/311** (51 files). The backend E2E suite passed **182/182** (34 files) against disposable PostgreSQL, Redis and RabbitMQ, for **493/493** current test passes. E2E configuration fixes the database name to `orderflow`; use an isolated server or container and set `POSTGRES_DB=orderflow` for both migration setup and tests. Never run E2E against shared development infrastructure: test cleanup can delete `processed_messages` by consumer name. |
+| Static checks/builds | Backend and frontend typecheck, lint and local production builds passed in the clean copy. The frontend build generated 22 static pages; That earlier Docker build was blocked by container-side npm registry timeout; the later isolated build succeeded. |
 | Dependency vulnerability checks (1 January 2027) | Read-only `npm audit --prefix backend --json` and `npm audit --prefix frontend-app --json` both exited 0 and reported **0 vulnerabilities** in every severity category. This verifies npm dependency audit results, not a full application security audit. Historical findings remain in the [reliability report](docs/final-reliability-verification.md). |
-| Clean source | Latest Phase 7 lockfile installation and runtime smoke passed. Docker image builds were blocked by Docker Hub connectivity; empty-database migration remained unverified. |
+| Clean source | Both `npm ci` installs, Prisma generation, consolidated migration deployment, repeated seed and the 9/9 k6 smoke checks passed against disposable infrastructure. In that earlier attempt, Docker image builds failed when container-side `npm ci` timed out contacting npmjs.org; a later isolated run verified Docker startup. |
 | Live resilience | Phase 4 Redis, RabbitMQ and PostgreSQL outages; payment worker and outbox termination; valid duplicate delivery; shutdown and expired-lease recovery passed their recorded checks. PostgreSQL outage produced an `/auth/me` 500. |
 | Frontend | Phase 5 production browser review passed for reviewed routes after hydration/image fixes. Global Events page still returned 404; cancel-dialog UI was mocked, not a live cancellation execution. |
 
 Native k6 scenarios live in [`load-tests/`](load-tests/README.md). k6 is a standalone binary (not an npm dependency); install it separately, for example `brew install k6`. No application code, schema, or runtime dependency changes are required.
 
-| npm script | Scenario |
+| Scenario argument | Scenario |
 | --- | --- |
-| `npm run test:load:smoke` | 1-VU functional/contract smoke check |
-| `npm run test:load:normal` | Mixed 50-VU load profile |
-| `npm run test:load:stress` | Ramp to 200 VUs |
-| `npm run test:load:spike` | Baseline 10 VUs with a 100-VU spike |
-| `npm run test:load:idempotency` | 100 concurrent creates sharing one `Idempotency-Key` + conflict check |
-| `npm run test:load:inventory` | 100 concurrent physical orders against stock `15` |
-| `npm run test:load:e2e` | DIGITAL / SUBSCRIPTION / PHYSICAL / MIXED order lifecycle timings |
+| `smoke` | 1-VU functional/contract smoke check |
+| `normal` | Mixed 50-VU load profile |
+| `stress` | Ramp to 200 VUs |
+| `spike` | Baseline 10 VUs with a 100-VU spike |
+| `idempotency` | 100 concurrent creates sharing one `Idempotency-Key` + conflict check |
+| `inventory` | 100 concurrent physical orders against stock `15` |
+| `e2e` | DIGITAL / SUBSCRIPTION / PHYSICAL / MIXED order lifecycle timings |
+
+Run with `npm run test:load -- <scenario> [k6 options]`. Options after the scenario are passed to `k6 run`; existing environment variables and scenario thresholds are unchanged.
 
 Arguments: `BASE_URL` (default `http://localhost:3000/api/v1`), optional `PHONE`/`PASSWORD` (otherwise a unique customer is signed up in setup), `VUS`, `DURATION`, and `MAX_VUS`. The current suite targets the shared API and shared resources (PostgreSQL `orderflow`, Redis DB `0`, RabbitMQ vhost `/`) and creates uniquely named test data; it never resets, truncates or flushes shared state. Run scenarios sequentially. High-concurrency profiles need temporarily raised rate limits in the target backend process (for example `ORDER_CREATE_RATE_LIMIT=10000`), and smoke stays below the default order-create limit. Thresholds, expected business-failure classification, read-only SQL invariant checks and limitations are documented in [`load-tests/README.md`](load-tests/README.md). Measured results, including earlier interrupted attempts and the archived isolated benchmark, are in [`docs/load-testing-report.md`](docs/load-testing-report.md); the archived isolated setup is historical because the current configuration fixes the RabbitMQ vhost to `/`.
 
 ```bash
 # Against the running shared backend on port 3000
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- smoke
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- normal
 ```
 
 ## Design Decisions & Trade-offs
@@ -945,13 +961,19 @@ The simulator derives outcomes deterministically from a payment reference. It do
 
 Before production use, add resource authorization/RBAC, secrets management, provider-backed idempotent payments and refunds, shipping/SMS integrations, durable trace storage, DLQ operations, stronger deployment isolation, and load-tuned pools/outbox capacity. These are future requirements, not claims of implemented behavior.
 
-### Verification gaps
+### Current deployment verification (1 January 2027)
 
-- The current backend E2E suite was not run for Code Freeze: it targets the shared `orderflow` database and includes cleanup capable of deleting existing processed-message records. The recorded 182/182 E2E result is from the earlier Phase 1 suite.
-- Latest clean-source Docker image builds were blocked by external Docker Hub connectivity. Historical Docker builds passed, but they do not verify the latest clean copy.
-- Applying the complete migration chain to a fresh empty database was not independently verified.
-- Clean-copy Prometheus file-SD target discovery had a bind-mount limitation; existing local discovery behavior does not prove that clean-copy path.
-- Process shutdown was not independently confirmed during the sandbox-restricted final Git review. Earlier live graceful shutdown checks are separate evidence.
+An isolated source-only copy with disposable Docker names, ports, network, volumes, and databases verified both local host processes and Docker containers. The Docker backend, frontend, and migration images built using `node:22-bookworm-slim` with `--pull=false`. The one-off Docker migration and seed completed against a fresh database. Local file discovery scraped an API plus a unified host worker, then an API plus six independent host workers, with all active targets UP. Docker Prometheus scraped the API and unified worker, then the API and six independent workers, with all active targets UP and no disabled worker targets. Grafana provisioned both datasources and four dashboards. Jaeger received cross-service traces spanning the API, outbox, payment, digital, subscription, and physical workers. The k6 smoke passed 9/9 in local, unified Docker, and independent Docker modes; the independent Docker end-to-end scenario created four orders with three completed and one expected simulated payment failure. These checks do not replace the historical full unit/E2E suites or a production load test.
+
+### Earlier verification gaps (historical)
+
+The following bullets record the earlier clean-copy run and are superseded for deployment checks by the current isolated verification above.
+
+- In the earlier clean-copy verification, the backend E2E suite passed 182/182 tests against disposable PostgreSQL, Redis and RabbitMQ containers. Do not run it against a shared database: its cleanup can delete processed-message records.
+- Earlier clean-source Docker image builds reached `npm ci` inside both build containers but failed with `EIDLETIMEOUT` while contacting `registry.npmjs.org`. Historical Docker builds passed, but they do not verify the latest clean copy or Docker application startup.
+- The consolidated initial migration was applied and catalog-compared with the original 14-migration chain in isolated temporary databases, and `prisma migrate deploy` succeeded through the development seed command in a disposable database. In that earlier run, clean-copy Docker deployment and reconciliation of any populated database's historical `_prisma_migrations` records remain unverified.
+- Fresh-copy Prometheus file-SD discovery was verified after removing the generated targets directory: the API and a separately started payment worker registered targets that Prometheus scraped successfully. Grafana datasource provisioning and Jaeger trace ingestion were also verified against disposable monitoring containers.
+- Development startup modes and compiled production API shutdown were independently confirmed against disposable infrastructure. Docker application shutdown was unverified in that earlier run because the image builds did not complete.
 
 ## Project Structure & References
 

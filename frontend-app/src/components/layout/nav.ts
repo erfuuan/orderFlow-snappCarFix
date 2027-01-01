@@ -1,5 +1,4 @@
 import {
-  Activity,
   CreditCard,
   FileKey,
   HeartPulse,
@@ -22,6 +21,5 @@ export const NAV_ITEMS = [
   { href: "/shipments", key: "shipments", icon: Truck },
   { href: "/subscriptions", key: "subscriptions", icon: Repeat },
   { href: "/digital-entitlements", key: "digitalEntitlements", icon: FileKey },
-  { href: "/events", key: "events", icon: Activity },
   { href: "/system", key: "system", icon: HeartPulse },
 ] as const;

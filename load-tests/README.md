@@ -48,13 +48,13 @@ Run from the repository root (or through the root npm scripts below). Scenarios 
 
 | Scenario | npm script | Default workload | What it verifies | Thresholds |
 | --- | --- | --- | --- | --- |
-| Smoke | `npm run test:load:smoke` | 1 VU for `30s` | API metadata, liveness/readiness, `GET /auth/me`, product list/detail, order creation and order detail structure (items, payment, `ORDER_CREATED` event) | `http_req_duration` p95 < 500 ms, p99 < 1000 ms; `unexpected_error_rate` < 1%; `checks` > 99% |
-| Load | `npm run test:load:normal` | `VUS=50`, ramp `1m`, hold `DURATION=2m`, ramp down `1m` | Mixed read/write workload latency and error rate | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
-| Stress | `npm run test:load:stress` | `6m`: 10 -> 50 -> 100 -> 150 -> `MAX_VUS=200` VUs with holds, then ramp to 0 | Behavior and latency at and beyond expected capacity | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
-| Spike | `npm run test:load:spike` | `2m`: 20s baseline `VUS=10`, 10s ramp to `MAX_VUS=100`, 45s peak hold, 10s ramp down, 35s recovery | Recovery from a sudden 10x burst | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
-| Idempotency | `npm run test:load:idempotency` | 100 concurrent VUs (`VUS`) post the same payload with one shared `Idempotency-Key`; a verify VU starts after 5s | Exactly one 201 and 99 200 replays, all referencing one order; order lists total 1; one item/payment/`ORDER_CREATED` event; terminal order within 60s; same key with a different payload returns 409; conflict does not create a second order | HTTP p95/p99; unexpected errors < 1%; `idempotency_created==1`; `idempotency_replays==VUS-1`; `idempotency_rate_limited==0`; `idempotency_violations==0` |
-| Inventory concurrency | `npm run test:load:inventory` | Dedicated `PHYSICAL` product with `initialInventoryQuantity=15`; 100 concurrent VUs (`VUS`) create quantity-1 orders with unique keys; verify VU starts after 10s and polls up to 90s | No oversell/undersell: settled outcomes match `min(paid, 15)` completed and the rest `INSUFFICIENT_INVENTORY`; payment failures classified separately; inventory API `availableQuantity == 15 - completed`, `reservedQuantity == 0`; no duplicate tracking codes; all orders terminal | HTTP p95/p99; unexpected errors < 1%; `inventory_orders_created==VUS`; `inventory_rate_limited==0`; `inventory_consistency_violations==0`; `inventory_unresolved_orders==0`; `order_acceptance_ms` p95 < 500 ms |
-| End-to-end | `npm run test:load:e2e` | `VUS=4` orders cycling `DIGITAL`, `SUBSCRIPTION`, `PHYSICAL`, `MIXED`; each polls its own order every 1s up to 90s | Acceptance latency, payment processing latency (`paidAt`/`updatedAt` minus payment `createdAt`), order completion latency (`completedAt`/`updatedAt` minus order `createdAt`), outcome split (completed / failed / partial / unresolved), fulfillment artifacts for completed items | HTTP p95/p99; unexpected errors < 1%; `e2e_orders_created==VUS`; `e2e_order_violations==0`; `e2e_orders_unresolved==0`; `order_acceptance_ms` p95 < 500 ms; `order_completion_ms` p95 < 60000 ms |
+| Smoke | `npm run test:load -- smoke` | 1 VU for `30s` | API metadata, liveness/readiness, `GET /auth/me`, product list/detail, order creation and order detail structure (items, payment, `ORDER_CREATED` event) | `http_req_duration` p95 < 500 ms, p99 < 1000 ms; `unexpected_error_rate` < 1%; `checks` > 99% |
+| Load | `npm run test:load -- normal` | `VUS=50`, ramp `1m`, hold `DURATION=2m`, ramp down `1m` | Mixed read/write workload latency and error rate | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
+| Stress | `npm run test:load -- stress` | `6m`: 10 -> 50 -> 100 -> 150 -> `MAX_VUS=200` VUs with holds, then ramp to 0 | Behavior and latency at and beyond expected capacity | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
+| Spike | `npm run test:load -- spike` | `2m`: 20s baseline `VUS=10`, 10s ramp to `MAX_VUS=100`, 45s peak hold, 10s ramp down, 35s recovery | Recovery from a sudden 10x burst | HTTP p95/p99; unexpected errors < 1%; `order_acceptance_ms` p95 < 500 ms |
+| Idempotency | `npm run test:load -- idempotency` | 100 concurrent VUs (`VUS`) post the same payload with one shared `Idempotency-Key`; a verify VU starts after 5s | Exactly one 201 and 99 200 replays, all referencing one order; order lists total 1; one item/payment/`ORDER_CREATED` event; terminal order within 60s; same key with a different payload returns 409; conflict does not create a second order | HTTP p95/p99; unexpected errors < 1%; `idempotency_created==1`; `idempotency_replays==VUS-1`; `idempotency_rate_limited==0`; `idempotency_violations==0` |
+| Inventory concurrency | `npm run test:load -- inventory` | Dedicated `PHYSICAL` product with `initialInventoryQuantity=15`; 100 concurrent VUs (`VUS`) create quantity-1 orders with unique keys; verify VU starts after 10s and polls up to 90s | No oversell/undersell: settled outcomes match `min(paid, 15)` completed and the rest `INSUFFICIENT_INVENTORY`; payment failures classified separately; inventory API `availableQuantity == 15 - completed`, `reservedQuantity == 0`; no duplicate tracking codes; all orders terminal | HTTP p95/p99; unexpected errors < 1%; `inventory_orders_created==VUS`; `inventory_rate_limited==0`; `inventory_consistency_violations==0`; `inventory_unresolved_orders==0`; `order_acceptance_ms` p95 < 500 ms |
+| End-to-end | `npm run test:load -- e2e` | `VUS=4` orders cycling `DIGITAL`, `SUBSCRIPTION`, `PHYSICAL`, `MIXED`; each polls its own order every 1s up to 90s | Acceptance latency, payment processing latency (`paidAt`/`updatedAt` minus payment `createdAt`), order completion latency (`completedAt`/`updatedAt` minus order `createdAt`), outcome split (completed / failed / partial / unresolved), fulfillment artifacts for completed items | HTTP p95/p99; unexpected errors < 1%; `e2e_orders_created==VUS`; `e2e_order_violations==0`; `e2e_orders_unresolved==0`; `order_acceptance_ms` p95 < 500 ms; `order_completion_ms` p95 < 60000 ms |
 
 ### Mixed workload distribution (load, stress, spike)
 
@@ -96,17 +96,17 @@ Thresholds are defined in each scenario's k6 `options` and are never relaxed dyn
 k6 inspect load-tests/scenarios/smoke.js
 
 # Smoke against the shared backend
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- smoke
 
 # Capacity scenarios (sequential, not concurrently)
-BASE_URL=http://localhost:3000/api/v1 VUS=50 DURATION=2m npm run test:load:normal
-BASE_URL=http://localhost:3000/api/v1 MAX_VUS=200 npm run test:load:stress
-BASE_URL=http://localhost:3000/api/v1 VUS=10 MAX_VUS=100 npm run test:load:spike
+BASE_URL=http://localhost:3000/api/v1 VUS=50 DURATION=2m npm run test:load -- normal
+BASE_URL=http://localhost:3000/api/v1 MAX_VUS=200 npm run test:load -- stress
+BASE_URL=http://localhost:3000/api/v1 VUS=10 MAX_VUS=100 npm run test:load -- spike
 
 # Consistency/flow scenarios
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:idempotency
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:inventory
-BASE_URL=http://localhost:3000/api/v1 npm run test:load:e2e
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- idempotency
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- inventory
+BASE_URL=http://localhost:3000/api/v1 npm run test:load -- e2e
 
 # Optional: use an existing account and save a JSON summary outside version control
 mkdir -p load-tests/results

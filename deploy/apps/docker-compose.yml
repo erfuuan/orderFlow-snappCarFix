@@ -17,6 +17,7 @@ x-app: &app
     REDIS_PORT: 6379
     RABBITMQ_HOST: orderflow-rabbitmq
     RABBITMQ_PORT: 5672
+    MONITORING_MODE: docker
     METRICS_ENABLED: "true"
     METRICS_HOST: 0.0.0.0
     METRICS_PORT: "9100"
@@ -26,6 +27,18 @@ x-app: &app
   networks: [orderflow-network]
 
 services:
+  # One-off setup container. The build stage includes Prisma CLI and tsx;
+  # it is excluded from the default application deployment.
+  migrate:
+    <<: *app
+    image: orderflow-backend-migrate:latest
+    build:
+      context: ../../backend
+      target: migrate
+    profiles: [setup]
+    restart: "no"
+    command: ["npx", "prisma", "migrate", "deploy"]
+
   backend:
     <<: *app
     command: ["--backend"]
@@ -38,29 +51,37 @@ services:
       retries: 5
       start_period: 10s
 
-  worker-payment:
+  # The unified worker is the default for a simpler deployment and lower resource use.
+  worker:
     <<: *app
-    command: ["--worker-payment"]
+    command: ["--worker"]
 
-  worker-digital:
-    <<: *app
-    command: ["--worker-digital"]
-
-  worker-subscription:
-    <<: *app
-    command: ["--worker-subscription"]
-
-  worker-physical:
-    <<: *app
-    command: ["--worker-physical"]
-
-  worker-outbox:
-    <<: *app
-    command: ["--worker-outbox"]
-
-  worker-recovery:
-    <<: *app
-    command: ["--worker-recovery"]
+  # Individual workers are preserved for independent testing, debugging, scaling,
+  # and failure isolation. To use them, disable the unified worker above and
+  # uncomment the required services below. Never run both modes simultaneously.
+  # worker-payment:
+  #   <<: *app
+  #   command: ["--worker-payment"]
+  #
+  # worker-digital:
+  #   <<: *app
+  #   command: ["--worker-digital"]
+  #
+  # worker-subscription:
+  #   <<: *app
+  #   command: ["--worker-subscription"]
+  #
+  # worker-physical:
+  #   <<: *app
+  #   command: ["--worker-physical"]
+  #
+  # worker-outbox:
+  #   <<: *app
+  #   command: ["--worker-outbox"]
+  #
+  # worker-recovery:
+  #   <<: *app
+  #   command: ["--worker-recovery"]
 
   frontend:
     image: orderflow-frontend:latest
