@@ -37,9 +37,10 @@ Set `MONITORING_MODE=local` in `.env`, then run:
 ```bash
 npm run install:all
 npm run infra:up
+# Optional demo data
+npm run seed
 # Optional monitoring
 npm run monitoring:up
-npm run seed
 ```
 
 Start in separate terminals:
@@ -49,7 +50,7 @@ npm run dev:backend -- --all
 npm run dev:frontend-app
 ```
 
-Development migration preflight runs before `seed` and `dev:backend`. Seeding is idempotent and preserves existing stock.
+`predev:backend` and `preseed` automatically run `npm run migrate:deploy` (`prisma migrate deploy`) before backend startup and seeding. Migrations can also be applied explicitly with `npm run migrate:deploy`. Seeding is idempotent and preserves existing stock.
 
 ### Method 2 — Fully Dockerized applications
 
