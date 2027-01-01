@@ -29,7 +29,7 @@ export default () => {
       port: env.RABBITMQ_PORT,
       user: env.RABBITMQ_USER,
       password: env.RABBITMQ_PASSWORD,
-      vhost: '/',
+      vhost: env.RABBITMQ_VHOST,
       prefetch: env.RABBITMQ_PREFETCH,
     },
     payment: {

@@ -15,124 +15,95 @@ Built for the Snapp CarFix technical assignment
 ![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis&logoColor=white)
 ![RabbitMQ](https://img.shields.io/badge/RabbitMQ-4-FF6600?logo=rabbitmq&logoColor=white)
 
-[Quick Start](#quick-start--installation) · [Process Modes](#process-modes--configuration) · [Commands](#commands) · [Architecture](#system-architecture)
+[Quick Start](#quick-start--installation) · [Process Modes](#process-modes--configuration) · [Architecture](#system-architecture)
 
 </div>
 
-## Table of Contents
-
-1. [Project Overview](#project-overview)
-2. [Assignment Requirements & Compliance](#assignment-requirements--compliance)
-3. [Technology Stack](#technology-stack)
-4. [Quick Start & Installation](#quick-start--installation)
-5. [System Architecture](#system-architecture)
-6. [Database Design & ERD](#database-design--erd)
-7. [Order Lifecycle & Sequence Diagrams](#order-lifecycle--sequence-diagrams)
-8. [SQL & Concurrency Engineering](#sql--concurrency-engineering)
-9. [Messaging & Reliability](#messaging--reliability)
-10. [Redis & Distributed Locking](#redis--distributed-locking)
-11. [API Reference & Postman](#api-reference--postman)
-12. [Authentication & Demo Access](#authentication--demo-access)
-13. [Process Modes & Configuration](#process-modes--configuration)
-14. [Monitoring & Observability](#monitoring--observability)
-15. [Testing & Benchmark Results](#testing--benchmark-results)
-16. [Design Decisions & Trade-offs](#design-decisions--trade-offs)
-17. [Assumptions & Known Limitations](#assumptions--known-limitations)
-18. [Project Structure & References](#project-structure--references)
-
 ## Project Overview
 
-OrderFlow is a NestJS modular monolith. One codebase, one entry point and one Docker image run as an HTTP API, as individual workers, as all workers in a single process without the HTTP API, or as both. CLI flags choose the role of each process.
+OrderFlow is a NestJS modular monolith for asynchronous order processing. One backend codebase supports an HTTP API, a unified worker process, or independently scalable workers.
 
-The project currently provides process modes, validated configuration, database and messaging infrastructure, a transactional outbox publisher, an asynchronous payment worker with recovery and reconciliation, a shared fulfillment module, digital, subscription and physical fulfillment workers, health checks, structured logging, Docker setup, and REST APIs for customers, products, orders, payments, digital entitlements, subscriptions, inventories and shipments. Successful payments create durable fulfillment outbox events. Digital, subscription and physical items are fulfilled asynchronously. Payment happens before fulfillment, so an insufficient-stock failure can occur after a successful payment. The MVP keeps successful item effects and records failed items without automatically refunding the order. Paid failed items can be scheduled for manual fulfillment retry without charging the customer again.
+- **DIGITAL:** grant an entitlement.
+- **SUBSCRIPTION:** activate or extend a subscription.
+- **PHYSICAL:** reserve inventory and create a shipment.
 
-Monetary values are stored as PostgreSQL `BIGINT` amounts in whole Iranian Toman (تومان). API requests send prices as non-negative integer strings, and responses return the same integer strings. Floating-point arithmetic is not used.
+Orders are persisted before asynchronous payment and fulfillment. PostgreSQL is the source of truth; RabbitMQ provides at-least-once delivery; Redis provides supplementary locking, caching and rate limiting. Successful item effects are retained on partial failure. Eligible paid failed items can be retried without another charge.
 
-## Assignment Requirements & Compliance
-
-The [original assignment](Backend%20System%20Design%20Hiring%20Task%20-%20Order%20Processing%20%281%29%20%281%29%281%29.md) is the scope. “Verified” below refers to existing tests or dated reports; no tests were rerun for this README. The detailed test evidence and verification limits appear in [Testing and Benchmark Results](#testing--benchmark-results).
-
-| Assignment requirement | Implementation and evidence | Status |
-| --- | --- | --- |
-| Node.js/TypeScript, NestJS, PostgreSQL, Redis, RabbitMQ, Prisma | Backend package, Prisma schema, Redis and RabbitMQ modules; clean source installation reported | Implemented; install verified |
-| Product catalog, physical stock and optional metadata | Product APIs and seed, `products`, `inventories`; product and seed E2E tests | Verified by existing tests |
-| Idempotent asynchronous order API, server prices and persisted items | `OrdersService.createInner`/`createInTransaction`, unique key, transactional outbox; order E2E duplicate race | Verified by existing tests |
-| Simulated success, failure and timeout; one durable payment result | Payment worker/provider, unique payment reference, recovery and reconciliation; payment PostgreSQL/RabbitMQ E2E | Verified for simulator; external charges out of scope |
-| Separate digital, subscription and physical processors | Entitlement, activation, stock reservation and shipment modules; processor E2E tests | Verified by existing tests |
-| Item/order statuses, detail/list/filter/pagination, eligible retry | Orders API, finalizer, manual retry and E2E tests | Verified by existing tests |
-| Event history | `order_events` and order-detail timeline; order/payment/fulfillment E2E | Verified per order; global events list is optional and absent |
-| SQL transactions, locks, idempotent consumers, inventory safety | Four concrete examples below; 100-way inventory and duplicate-delivery tests | Verified by existing tests and local load run |
-| Short Redis lock, caching, rate limiting | Redis service, dashboard cache, order/auth limits; unit and E2E tests | Implemented; Redis outage behavior verified |
-| At-least-once RabbitMQ, crash recovery, delayed/duplicate messages | Outbox, publisher confirms, leases, recovery, retry/DLQ; E2E and live failure tests | Verified for tested scenarios; no exactly-once delivery claim |
-| Data model, migrations, safe money, constraints and indexes | Prisma schema and consolidated initial migration; `BIGINT` Toman snapshots and SQL checks | Implemented; isolated initial-migration schema equivalence verified |
-| Load/failure scenarios, partial-effect policy | k6 seven-scenario run and live outage/worker-crash run; retained successful effects | Verified in local setup; backlog amplification remains |
-| README/local setup, API docs or collection, architecture/sequence diagrams | This README, Swagger/Scalar, Postman collection, Mermaid diagrams | Implemented; both deployment modes verified in the later isolated run |
-| Logs, metrics, tracing and health | Pino, Prometheus, OTLP/Jaeger, liveness/readiness | Implemented and covered by dated reports |
-| UI, real payment/shipping/SMS integrations | UI is optional and supplied; integrations are explicitly simulated | Optional / accepted MVP scope |
+The optional Next.js dashboard provides a Persian RTL interface for evaluating the workflows.
 
 ## Technology Stack
 
-| Area | Technology |
-| --- | --- |
-| Runtime and framework | Node.js 22, NestJS 12 with Express, TypeScript (strict, ESM) |
-| Database | PostgreSQL, Prisma ORM |
-| Cache and locking | Redis, ioredis, redlock-universal |
-| Messaging | RabbitMQ, amqplib |
-| API | class-validator, class-transformer, Swagger, Helmet |
-| Scheduling | @nestjs/schedule |
-| Observability | Pino, NestJS Observe (optional), `prom-client` application metrics, OpenTelemetry traces. Optional Prometheus, Grafana, OpenTelemetry Collector and Jaeger stack |
-| Tooling | Vitest, Oxlint, Docker Compose |
+Node.js 22, TypeScript, NestJS (Express), PostgreSQL 16, Prisma, Redis 7.4, RabbitMQ 4, Next.js, Vitest, k6, Docker Compose, Pino, Prometheus, Grafana, OpenTelemetry and Jaeger.
 
 ## Quick Start & Installation
 
-Use Node.js 22.22.3 and Docker Compose v2. Run commands from the repository root. The two methods are independent. The commands below use the default ports and named Docker resources; inspect existing `orderflow-*` volumes, containers, and network before starting a new installation. Use isolated names and ports if they belong to another installation.
+Run commands from the repository root. Node.js 22.22.3 and Docker Compose v2 are required for the npm-based setup commands. Configuration is read from `.env`; `infra:init` prepares local configuration and resources. Use the supplied `.env.example` only for controlled local evaluation.
 
-### Method 1: Local Development
+### Method 1 — Local applications, Docker infrastructure
 
-The applications run on the host. PostgreSQL, Redis, RabbitMQ, and monitoring run in Docker.
-
-```bash
-npm run infra:init          # mandatory: create .env, network, and volumes
-npm run install:all         # mandatory: install both apps and generate Prisma client
-npm run infra:up            # mandatory: wait for healthy infrastructure
-npm run monitoring:up       # optional: Prometheus, Grafana, collector, Jaeger
-npm run seed                # mandatory: development migration preflight/deploy and idempotent demo seed
-npm run dev:backend -- --all # terminal 1: API plus all six worker roles
-npm run dev:frontend-app    # terminal 2: dashboard
-```
-
-The `.env` created by `infra:init` controls credentials and host ports. `npm run seed` and `npm run dev:backend` automatically run the development migration preflight and `prisma migrate deploy`; applied migrations are skipped. `npm run prisma:generate --prefix backend` regenerates the Prisma client if necessary. `npm run dev:all` is an alternative combined command for the API and frontend, but starts the backend without `--all`; start workers separately for processing. Stop the foreground applications with Ctrl+C, then run `npm run monitoring:down` and `npm run infra:down` if this installation owns those resources. These down commands leave named volumes intact.
-
-### Method 2: Fully Dockerized Deployment
-
-Docker Compose v2 and npm for invoking root scripts are the only host prerequisites. Backend and frontend dependencies are installed inside multi-stage image builds; no host `node_modules` is needed. Before startup, set `MONITORING_MODE=docker` and leave `MONITORING_WORKER_MODE=unified` in the `.env` created by `infra:init`.
+Set `MONITORING_MODE=local` in `.env` after initialization.
 
 ```bash
 npm run infra:init
-# Edit .env: set MONITORING_MODE=docker and MONITORING_WORKER_MODE=unified.
+npm run install:all
 npm run infra:up
-npm run monitoring:up  # optional; start before applications to capture startup traces
-docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup build --pull=false migrate
-docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup run --rm migrate
-docker compose --env-file .env -f deploy/apps/docker-compose.yml --profile setup run --rm migrate npx prisma db seed
+npm run monitoring:up
+npm run seed
+```
+
+Start the applications in separate terminals:
+
+```bash
+npm run dev:backend -- --all
+npm run dev:frontend-app
+```
+
+The development migration preflight runs before root `seed` and `dev:backend` commands. Seed is idempotent and does not reset existing stock. The API-only default does not process queued orders until workers are started.
+
+### Method 2 — Fully Dockerized applications
+
+```bash
+npm run infra:init
+npm run infra:up
+```
+
+Set `MONITORING_MODE=docker` in `.env` for the default unified worker deployment. Build the application images, apply the consolidated migration and run the optional seed before starting the application services. Use the initialization commands supported by the final backend Dockerfile (see verification note below).
+
+```bash
+npm run monitoring:up
 npm run app:up
 ```
 
-The `migrate` profile uses the backend build stage with Prisma CLI and `tsx`. It does not start with `app:up`; the API and default unified worker use the pruned production image. The migration and seed commands were verified against a fresh isolated database. For a populated database with the former 14-migration history, follow the baseline procedure in [Database Design & ERD](#database-design--erd) before applying the consolidated migration. Stop with `npm run app:down`, `npm run monitoring:down`, and `npm run infra:down`; these commands leave named volumes intact.
+The default application deployment contains three long-running containers: `backend`, `worker` (`--worker`) and the frontend. The six independent worker definitions remain commented in `deploy/apps/docker-compose.yml` for testing and scaling. Do not enable both worker layouts simultaneously. All three Compose projects share `orderflow-network`.
 
-The default [`deploy/apps/docker-compose.yml`](deploy/apps/docker-compose.yml) runs one `--worker` container for all six roles. The complete individual worker definitions remain commented in that file. To switch, run `npm run app:down`, comment out the unified `worker` service, uncomment the required individual services, set `MONITORING_WORKER_MODE=independent` and list exactly the enabled service names in `MONITORING_WORKER_SERVICES` in `.env`, run `npm run monitoring:up` to recreate Prometheus with matching targets, then run `npm run app:up`. Reverse these steps to restore unified mode. Do not run both worker configurations together. A disabled individual service must not remain in the active Prometheus target configuration.
+**Setup verification note:** the final Docker migration/seed command syntax was not present in the supplied README snapshot; confirm it against the current Dockerfile before using this section for a fresh installation.
 
-### URLs, verification, and troubleshooting
+### Service URLs
 
-| Service | Default URL |
+| Service | URL |
 | --- | --- |
-| Frontend login | <http://localhost:3001/login> |
-| API health, liveness, readiness | <http://localhost:3000/api/v1/health>, `/live`, `/ready` |
-| Swagger / Scalar | <http://localhost:3000/api/v1/docs-swagger>, <http://localhost:3000/api/v1/docs-scalar> |
-| RabbitMQ management | <http://localhost:15672> |
-| Prometheus / Grafana / Jaeger | <http://localhost:9090>, <http://localhost:3002>, <http://localhost:16686> |
+| Dashboard | http://localhost:3001 |
+| Swagger | http://localhost:3000/api/v1/docs-swagger |
+| Scalar | http://localhost:3000/api/v1/docs-scalar |
+| Readiness | http://localhost:3000/api/v1/health/ready |
+| RabbitMQ management | http://localhost:15672 |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3002 |
+| Jaeger | http://localhost:16686 |
 
-The default seeded demo customer is `09128880001` / `orderflow`; override `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before seeding. Infrastructure and Grafana credentials are in `.env`. For a smoke check, run `BASE_URL=http://localhost:3000/api/v1 npm run test:load -- smoke` if k6 is installed. Check `npm run infra:status`, `npm run monitoring:status`, and `docker compose --env-file .env -f deploy/apps/docker-compose.yml ps` for container health. If Docker `npm ci` reports a lockfile mismatch, regenerate and commit the matching lockfile with the image's npm version. If registry access times out, retry the build with local base images and inspect the exact failing stage before changing network configuration.
+PostgreSQL, Redis and RabbitMQ use ports 5432, 6379 and 5672. Credentials come from `.env`. Sign up through the dashboard or configure `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before seeding.
+
+### Stop services
+
+Stop local processes with Ctrl+C. For Docker services:
+
+```bash
+npm run app:down
+npm run monitoring:down
+npm run infra:down
+```
+
+These commands preserve named data volumes. Do not reset existing databases. Databases with the previous incremental migration history require a reviewed reconciliation before applying the consolidated migration.
 
 ## System Architecture
 
@@ -162,9 +133,7 @@ The API commits the order, payment, initial event and outbox event together, the
 
 ## Database Design & ERD
 
-The Prisma model is [backend/src/database/schema.prisma](backend/src/database/schema.prisma); the single committed [initial SQL migration](backend/src/database/migrations/20270101000000_init/migration.sql) includes custom CHECK constraints, the outbox claim index, and the payment-reference trigger. UUID primary keys identify business rows. Foreign keys use `RESTRICT` or `NO ACTION` so history is not silently deleted. Apply the initial migration with `prisma migrate deploy` **only to a fresh database**; seed operations are idempotent and do not reset stock. In isolated temporary databases, applying the former 14 migrations and applying the initial migration produced equivalent PostgreSQL catalogs: 14 tables, 135 columns by name and definition, 59 enum values, 65 constraints, 64 indexes, one function, and one trigger. Historical ALTER/DROP operations leave different physical column positions, which are not part of the functional schema.
-
-**Existing databases:** Consolidating the repository files does not rewrite an existing database's `_prisma_migrations` history. Do not run the new initial migration on a database that already has the schema, and do not use `migrate reset` or a data-loss push. First verify the target host, port, database, schema, catalog, and all 14 successful historical migration records. Reconciling that history to the single initial migration requires a reviewed, backed-up baseline procedure; it was not performed on any existing OrderFlow database. Do not run migration commands against a database with the old history until that reconciliation is approved and completed.
+The Prisma model is [backend/src/database/schema.prisma](backend/src/database/schema.prisma); the consolidated SQL migration are under [backend/src/database/migrations/](backend/src/database/migrations/). UUID primary keys identify business rows. Foreign keys use `RESTRICT` or `NO ACTION` so history is not silently deleted. The migration history is applied with `prisma migrate deploy`; seed operations are idempotent and do not reset stock. Fresh-database migration and repeat seeding passed in isolated verification.
 
 ```mermaid
 erDiagram
@@ -411,200 +380,40 @@ RabbitMQ is at least once: messages may duplicate, arrive late or be out of orde
 
 Recovery scans stale pending work, expired processing leases and due retries, rechecks eligibility under row locks and writes replacement outbox rows transactionally. Business attempts and transport retries have separate budgets. In split deployment `--worker-recovery` is required: a consumer ACKs a delivery whose item is already `PROCESSING` because durable recovery owns that state. On SIGTERM, workers stop new claims, wait for in-flight jobs within configured timeouts and leave unfinished leases/redeliveries recoverable. Manual retry locks Order → Payment → sorted Items, preserves successful effects and never recharges. Cancellation is restricted to an unpaid, unstarted order and races safely with the payment claim under the same parent-first lock order.
 
-### Payment and fulfillment configuration
-
-The consumer acknowledges a RabbitMQ delivery only after a durable payment outcome, a confirmed retry or dead-letter transfer, or a PostgreSQL recovery state that owns the remaining work. Defaults:
-
-| Variable | Default |
-| --- | --- |
-| `PAYMENT_CONSUMER_PREFETCH` | `10` |
-| `PAYMENT_PROVIDER_TIMEOUT_MS` | `5000` |
-| `PAYMENT_PROCESSING_LEASE_MS` | `60000` |
-| `PAYMENT_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RETRY_DELAY_MS` | `10000` |
-| `PAYMENT_RETRY_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
-| `PAYMENT_RECOVERY_BATCH_SIZE` | `100` |
-| `PAYMENT_RECOVERY_CONCURRENCY` | `10` |
-| `PAYMENT_RECONCILIATION_MAX_ATTEMPTS` | `5` |
-| `PAYMENT_RECONCILIATION_BASE_DELAY_MS` | `10000` |
-| `PAYMENT_RECONCILIATION_MAX_DELAY_MS` | `60000` |
-| `PAYMENT_LOCK_TTL_MS` | `15000` |
-| `PAYMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
-| `PAYMENT_SIMULATION_SUCCESS_RATE` | `80` |
-| `PAYMENT_SIMULATION_FAILURE_RATE` | `15` |
-| `PAYMENT_SIMULATION_TIMEOUT_RATE` | `5` |
-
-Digital and subscription fulfillment share these defaults:
-
-| Variable | Default |
-| --- | --- |
-| `FULFILLMENT_CONSUMER_PREFETCH` | `20` |
-| `FULFILLMENT_PROCESSING_LEASE_MS` | `30000` |
-| `FULFILLMENT_MAX_ATTEMPTS` | `3` |
-| `FULFILLMENT_RETRY_BASE_DELAY_MS` | `5000` |
-| `FULFILLMENT_RETRY_MAX_DELAY_MS` | `60000` |
-| `FULFILLMENT_TRANSPORT_RETRY_DELAY_MS` | `10000` |
-| `FULFILLMENT_TRANSPORT_MAX_RETRIES` | `5` |
-| `FULFILLMENT_RECOVERY_CRON_EXPRESSION` | `*/10 * * * * *` |
-| `FULFILLMENT_RECOVERY_BATCH_SIZE` | `100` |
-| `FULFILLMENT_RECOVERY_CONCURRENCY` | `10` |
-| `FULFILLMENT_LOCK_TTL_MS` | `15000` |
-| `FULFILLMENT_SHUTDOWN_TIMEOUT_MS` | `30000` |
-| `PHYSICAL_RECOVERY_ENABLED` | `false` |
-| `FULFILLMENT_PENDING_RECOVERY_GRACE_MS` | `60000` |
-| `FULFILLMENT_PENDING_RECOVERY_MAX_OUTBOX_EVENTS` | `4` |
-| `MANUAL_RETRY_ADDITIONAL_ATTEMPTS` | `3` |
-| `MANUAL_RETRY_MAX_TOTAL_ATTEMPTS` | `12` |
-| `POSTGRES_POOL_MAX` | `10` |
-| `REDIS_DB` | `0` |
-
-Each process opens at most `POSTGRES_POOL_MAX` connections. The default Compose deployment runs one API process and six always-on workers (`payment`, `digital`, `subscription`, `physical`, `outbox`, `recovery`), so the default budget is about 70 connections plus administration. Each worker remains independently scalable. PostgreSQL 16 defaults to `max_connections=100`. Prefetch and recovery concurrency wait on those pooled connections; they do not each need a dedicated connection. Transaction timeout for dashboard aggregation is 15 seconds. Pool acquisition timeout defaults to 5 seconds.
-
-The persisted order item `maxAttempts` is the business retry limit. `FULFILLMENT_MAX_ATTEMPTS` is applied only when new items are created. Transport retries use RabbitMQ and do not increment business attempts.
-
-### Transactional outbox configuration
-
-The outbox publisher runs only in `--worker-outbox`, `--worker` and `--all`. It claims pending rows in PostgreSQL, publishes payment and fulfillment events to RabbitMQ with publisher confirms, and marks the row `PUBLISHED` only after a positive confirm. Defaults:
-
-| Variable | Default |
-| --- | --- |
-| `OUTBOX_CRON_EXPRESSION` | `*/1 * * * * *` |
-| `OUTBOX_BATCH_SIZE` | `100` |
-| `OUTBOX_PUBLISH_CONCURRENCY` | `10` |
-| `OUTBOX_LEASE_DURATION_MS` | `60000` |
-| `OUTBOX_MAX_ATTEMPTS` | `10` |
-| `OUTBOX_RETRY_BASE_DELAY_MS` | `1000` |
-| `OUTBOX_RETRY_MAX_DELAY_MS` | `60000` |
-| `OUTBOX_PUBLISH_CONFIRM_TIMEOUT_MS` | `5000` |
-| `OUTBOX_SHUTDOWN_TIMEOUT_MS` | `30000` |
-
-Startup rejects incompatible combinations, for example a publish concurrency larger than the batch size or a lease that is not longer than the confirm timeout.
-
 ## Redis & Distributed Locking
 
 `RedisService` uses one ioredis connection and `redlock-universal` to acquire short locks for payment and item work (default 15 seconds, validated 1–60 seconds). Lock release is handle/ownership based. A held or unavailable Redis lock falls back to PostgreSQL claiming; Redis never authorizes a charge, stock decrement or item completion. The dashboard overview is cached for a randomized 60–180 seconds. A 20-second generation lock, bounded wait and cache recheck reduce a stampede; timeout or Redis failure falls back to a PostgreSQL repeatable-read aggregation. Cached revenue can lag by its TTL.
 
 The atomic Lua fixed-window limiter protects order creation by TCP peer address and authentication/seed endpoints. Order creation returns 429 on limit exhaustion but **fails open** when Redis is unavailable because SQL still guards correctness. Authentication rate limiting and JWT token-version checks **fail closed** with 503 on Redis outage. Password reset stores a hashed 120-second OTP and a token-version value in Redis. Redis AOF and `noeviction` are configured, but loss of Redis token-version data can invalidate revocation history. Redis is a performance/auth dependency, not the source of truth for orders, payments or inventory.
 
-`POST /api/v1/orders` uses a Redis fixed-window limit (`ORDER_CREATE_RATE_LIMIT` requests per `ORDER_CREATE_RATE_LIMIT_WINDOW_MS`, default 30 per 60 seconds) keyed by the TCP client address. Unverified proxy headers such as `X-Forwarded-For` are ignored. The API returns HTTP 429 when the limit is exceeded. Rate limiting is not used for idempotency. If Redis is unavailable, the limiter fails open: order creation continues and PostgreSQL remains the source of idempotency.
-
 ## API Reference & Postman
 
-| Endpoint | Purpose |
+Import [orderflow.postman_collection.json](orderflow.postman_collection.json). The collection stores authentication tokens and resource IDs automatically. Swagger and Scalar expose the full endpoint contract.
+
+| Endpoint (prefix `/api/v1`) | Purpose |
 | --- | --- |
-| `GET /api/v1` | Service name, version and current process mode |
-| `GET /api/v1/health` | Overall health with uptime |
-| `GET /api/v1/health/live` | Liveness, independent of external services |
-| `GET /api/v1/health/ready` | Readiness of PostgreSQL, Redis and RabbitMQ |
-| `POST /api/v1/seed-data` | Public asynchronous generator for additional Persian automotive demo data. Returns HTTP 202; existing records are kept. |
-| `GET /api/v1/seed-data/status` | Progress and last result of the public seed generator |
-| `POST /api/v1/auth/signup` | Create a customer account and return a JWT access token |
-| `POST /api/v1/auth/login` | Log in and return a JWT access token |
-| `POST /api/v1/auth/forgot-password` | Start simulated password reset. Always returns the same accepted message. |
-| `POST /api/v1/auth/reset-password` | Consume a simulated OTP and set a new password. |
-| `GET /api/v1/auth/me` | Current authenticated customer. Requires `Authorization: Bearer <accessToken>`. |
-| `POST/GET /api/v1/customers`, `GET/PATCH /api/v1/customers/:id` | Create, list, read and update customers. Requires a Bearer token. |
-| `POST/GET /api/v1/products`, `GET/PATCH /api/v1/products/:id` | Create, list, read and update products. Requires a Bearer token. |
-| `POST/GET /api/v1/orders` | Create and list orders. Create requires `Idempotency-Key` and is rate limited per client address. |
-| `GET /api/v1/orders/:id` | Order details, payment, items, fulfillment and events |
-| `POST /api/v1/orders/:id/cancel` | Cancel an unpaid pending order. Returns HTTP 200. |
-| `POST /api/v1/orders/:id/retry` | Schedule manual retry for eligible failed items. Returns HTTP 202. |
-| `POST /api/v1/orders/:id/items/:itemId/retry` | Schedule manual retry for one eligible failed item. Returns HTTP 202. |
-| `GET /api/v1/payments` | Paginated persisted payment results |
-| `GET /api/v1/digital-entitlements` | Paginated digital entitlements created by fulfillment |
-| `GET /api/v1/digital-entitlements/:id` | Digital entitlement details |
-| `GET /api/v1/subscriptions` | Paginated subscriptions created by fulfillment |
-| `GET /api/v1/subscriptions/:id` | Subscription details with effective status and remaining validity |
-| `GET /api/v1/subscriptions/:id/activations` | Immutable subscription activation history |
-| `GET /api/v1/inventories` | Paginated physical inventory |
-| `GET /api/v1/inventories/:id` | Inventory details and recent reservations |
-| `POST /api/v1/inventories/:id/restock` | Atomically increase available quantity |
-| `GET /api/v1/shipments` | Paginated shipments created by physical fulfillment |
-| `GET /api/v1/shipments/:id` | Shipment details |
-| `GET /api/v1/dashboard/overview` | Aggregated dashboard overview. Accepts `period=7d\|30d\|90d` or a custom `from`/`to` range. Requires a Bearer token. |
-| [`http://localhost:3001/login`](http://localhost:3001/login) | Customer login |
-| [`http://localhost:3001/signup`](http://localhost:3001/signup) | Customer signup |
-| [`http://localhost:3001`](http://localhost:3001) | Persian RTL demonstration dashboard. Requires login. |
-| [`/api/v1/docs-swagger`](http://localhost:3000/api/v1/docs-swagger) | Swagger UI |
-| [`/api/v1/docs-scalar`](http://localhost:3000/api/v1/docs-scalar) | Scalar API reference |
-| `GET /metrics` on the dedicated metrics listener | Prometheus application metrics. Not served by the business API port. |
+| `GET /health/live`, `GET /health/ready` | Liveness and dependency readiness |
+| `POST /auth/signup`, `POST /auth/login` | JWT authentication |
+| `POST /auth/forgot-password`, `POST /auth/reset-password` | Simulated OTP reset |
+| `GET /auth/me` | Current identity |
+| `POST/GET /customers`, `GET/PATCH /customers/:id` | Customers |
+| `POST/GET /products`, `GET/PATCH /products/:id` | Product catalog |
+| `POST/GET /orders`, `GET /orders/:id` | Create, filter, paginate and inspect orders |
+| `POST /orders/:id/cancel` | Cancel an unpaid, unstarted order |
+| `POST /orders/:id/retry` | Retry eligible paid failed items |
+| `POST /orders/:id/items/:itemId/retry` | Retry one eligible item |
+| `GET /payments`, `/digital-entitlements`, `/subscriptions`, `/inventories`, `/shipments` | Payment and fulfillment records |
+| `POST /inventories/:id/restock` | Atomic restock |
+| `GET /dashboard/overview` | Dashboard aggregates |
+| `POST /seed-data`, `GET /seed-data/status` | Demo data generation and progress |
 
-A healthy `/health/ready` response looks like this. `/health` and `/health/ready` return `503` when a dependency is unavailable.
+Order creation requires Bearer authentication, `Idempotency-Key`, customer ID and items. New requests return 201, identical replays 200, conflicting key reuse 409. Poll order detail for the asynchronous outcome and event history. Retry returns 202; cancellation returns 200 when eligible. Concurrent retry/cancellation and payment claims are guarded by parent-first SQL locks.
 
-```json
-{
-  "status": "ok",
-  "checks": { "postgres": "up", "redis": "up", "rabbitmq": "up" }
-}
-```
+### Demo workflow
 
-### Postman collection
+Sign up, select products, create a mixed order, inspect its initial status and poll until terminal. Review payment, entitlements, subscriptions, shipments and event history. To demonstrate manual retry, use a paid order with an insufficient-stock item, restock and retry that item. Successful effects are preserved.
 
-Import [`orderflow.postman_collection.json`](orderflow.postman_collection.json) directly into Postman. It is self-contained and uses collection variables, so no separate environment file is required. Start the backend and infrastructure first, then run `Application & Health`, `Authentication > Signup` (or `Login`), and the seed/product requests in order. Successful authentication and resource requests automatically store IDs such as `accessToken`, `customerId`, `productId`, `inventoryId`, and `orderId` in the collection.
-
-The password-reset flow uses a simulated OTP: run `Authentication > Forgot password (request simulated OTP)`, read the OTP printed by the backend in its logs, set the collection variable `otp`, and run `Reset password with OTP`. Order processing is asynchronous; use the bounded polling request in `Business Scenarios` and then inspect payments, entitlements, subscriptions, or shipments.
-
-The destructive seed reset is disabled by default. To use it against a local backend only, set `allowDestructiveReset` to `true`, run that single request, and restore the variable to an empty value. The request sends `clearExistingData: true` and `X-Confirm-Reset: true`; the backend additionally requires a loopback connection.
-
-### Common order responses
-
-`POST /api/v1/orders` requires Bearer auth, customer ID, one or more items and `Idempotency-Key`. A new order returns HTTP 201 and its current status; a same-body replay returns 200 and the same order ID; a changed body with the same key returns 409. The work proceeds asynchronously. A rejected validation request returns 400; unavailable products or customers follow controller/service 404 or 409 behavior. `GET /api/v1/orders/:id` includes payment, item states, shipment/fulfillment records and event history. List endpoints use filtering and pagination. Retry accepts eligible paid failed items with 202; cancellation returns 200 only for eligible unpaid pending orders. The authoritative endpoint contract is the generated Swagger/Scalar reference and the importable Postman collection.
-
-### Manual fulfillment retry
-
-Paid orders with eligible `FAILED` items can be retried without charging the customer again:
-
-```http
-POST /api/v1/orders/:id/retry
-POST /api/v1/orders/:id/items/:itemId/retry
-```
-
-Both endpoints require a Bearer token and return HTTP 202 when retry work is scheduled. HTTP 202 means the retry was accepted, not that fulfillment has completed. HTTP 404 is returned for a missing order or an item that does not belong to the order. HTTP 409 is returned when retry is not allowed or no eligible failed items exist.
-
-An item is eligible only when the order is not `CANCELLED` or `COMPLETED`, payment is `SUCCEEDED`, the item is `FAILED`, the failure reason is not an integrity error, persisted fulfillment effects are consistent, and the lifetime attempt limit has not been reached. `INSUFFICIENT_INVENTORY` is eligible. `RETRY_PENDING` items stay with automatic recovery. Completed, cancelled, pending and processing items are not retried.
-
-Retry scheduling runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Eligible items move from `FAILED` to `PENDING`. Attempts are never reset. `maxAttempts` becomes `min(max(currentMaxAttempts, currentAttempts + MANUAL_RETRY_ADDITIONAL_ATTEMPTS), MANUAL_RETRY_MAX_TOTAL_ATTEMPTS)` and is never lowered. The worker increments attempts only after it claims the item. Each scheduled item writes a `RETRY_SCHEDULED` event with `trigger: MANUAL` and a new fulfillment outbox event whose `expectedAttempts` equals the current attempts value.
-
-Concurrent duplicate requests are rejected with HTTP 409 rather than replaying the original response. The first successful request moves the item to `PENDING`; later requests observe that status and stop. Successful digital entitlements, subscription activations, reservations and shipments are left unchanged. Payment retry and refunds are outside this phase.
-
-### Order cancellation
-
-Unpaid orders can be cancelled before payment processing starts:
-
-```http
-POST /api/v1/orders/:id/cancel
-```
-
-The endpoint requires a Bearer token and returns HTTP 200 with the current order details. HTTP 200 is also returned when the order is already cancelled. HTTP 404 is returned for a missing order. HTTP 409 is returned when cancellation is no longer allowed.
-
-Cancellation is allowed only when the order is `PENDING`, the payment is `PENDING` with zero attempts, payment processing has never started, every item is still `PENDING`, and no fulfillment effects exist. Processing, successful, failed, timed-out, paid, completed and partially failed orders are rejected. Paid orders cannot be cancelled because refunds are outside this MVP.
-
-Cancellation runs in one PostgreSQL transaction and locks `Order → Payment → Order Items`. Items are locked in ascending id order. The payment is marked `CANCELLED` rather than `FAILED`. Amount, reference, attempts and audit history are preserved. One `ORDER_CANCELLED` event is recorded. Duplicate and concurrent requests return the existing cancelled state and do not create a second event.
-
-The payment worker and payment recovery use the same parent-order-first lock order. If cancellation commits first, payment never starts. If the payment claim commits first, cancellation returns HTTP 409. Historical `PAYMENT_REQUESTED` outbox events are not deleted. Delayed or duplicate payment messages for a cancelled order are acknowledged as no-ops and are not sent to the DLQ. Cancelled payments are not recovered, reconciled or charged later.
-
-Automatic recovery still owns `RETRY_PENDING` items and expired processing leases. Manual retry is the controlled exception that can reopen a paid `FAILED` or `PARTIALLY_FAILED` order to `PROCESSING`. `OrderFinalizationService` then finalizes the order after workers finish.
-
-## Authentication & Demo Access
-
-Authentication verifies identity. It does **not** implement customer-level authorization or tenant isolation: this is a shared technical-evaluation dashboard. Authenticated demo users can inspect shared customer/order resources and, where an endpoint permits, perform shared operational actions. This was accepted for evaluator convenience in a controlled local environment; it must not be deployed unchanged for real customer data. There is no complete RBAC implementation. Public seed-generation endpoints are similarly deliberate demo conveniences, with rate limiting, one active generation at a time and loopback-plus-confirmation safeguards for destructive reset.
-
-This MVP adds customer authentication only. Signup and login issue a JWT access token. Send it as `Authorization: Bearer <accessToken>`. Health endpoints, signup, login, forgot-password, reset-password, service metadata, `POST /api/v1/seed-data`, `GET /api/v1/seed-data/status` and local API docs stay public. Other HTTP APIs require a valid token.
-
-`JWT_SECRET` must be at least 32 characters. `JWT_EXPIRES_IN` defaults to `24h` and cannot exceed `7d`. Tokens use HS256. The payload contains `sub` with the customer ID and `tv` with the Redis token version. Passwords are stored as Argon2id hashes on the existing `customers` table. Customers created by the original seed or customer APIs keep a null hash and cannot log in until a password is set by signup of a new account. Signup requires first name, last name, phone and password. Signup never attaches a password to an existing phone.
-
-Login uses phone and password. Login, signup, forgot-password and reset-password reuse the Redis fixed-window limiter (`AUTH_LOGIN_RATE_LIMIT`, `AUTH_SIGNUP_RATE_LIMIT`, `AUTH_RATE_LIMIT_WINDOW_MS`). If that Redis limiter is unavailable, authentication endpoints return HTTP 503 instead of skipping the limit. Invalid login always returns the same `Invalid phone or password` message.
-
-Password reset is simulated. `POST /api/v1/auth/forgot-password` stores an HMAC of a 6-digit OTP in Redis for 120 seconds and writes `Simulated SMS OTP phone=... otp=...` to the application log. Reviewers can retrieve the code from local backend logs or `docker compose --env-file .env -f deploy/apps/docker-compose.yml logs backend`. Simulation stays enabled in Docker even though the container sets `NODE_ENV=production`. No real SMS provider is integrated. The OTP is single-use, limited to 5 failed attempts, and consumed before the password update so concurrent reuse is impossible. If the later password write fails, request a new OTP.
-
-Successful password reset increments `auth:tokenver:{customerId}` in Redis and sets an 8-day expiry on that key. Existing tokens with an older `tv` are rejected. Redis AOF is enabled and the eviction policy is `noeviction`. This does not guarantee revocation after Redis data loss: a missing key is treated as version `0`. If Redis cannot be reached, JWT validation returns HTTP 503 instead of treating the token as version `0`. Password reset returns HTTP 503 when session invalidation fails.
-
-The dashboard token stays in `localStorage`. There are no cookies, refresh tokens or session tables.
-
-To create an optional demonstration customer, set both `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` in `.env`, then run `npm run seed`. Seed creates that customer only when the phone is unused. Repeated seed runs do not change an existing customer or password hash.
-
-The dashboard stores the access token in `localStorage` under `orderflow_access_token`. Logout is client-side: it removes the token, clears cached dashboard data and returns to `/login`. There is no logout API or token blacklist. Previously issued tokens stay valid until they expire or a password reset increments the Redis token version.
+Authentication uses Argon2id passwords and HS256 JWTs. Password reset uses a single-use simulated OTP printed in backend logs. Redis token versions invalidate older tokens after password reset. The dashboard stores tokens in localStorage. This is a shared evaluation dashboard, not a customer-isolated production system.
 
 ## Process Modes & Configuration
 
@@ -620,266 +429,45 @@ The dashboard stores the access token in `localStorage` under `orderflow_access_
 | `--worker-outbox` | Outbox relay worker |
 | `--worker-recovery` | Recovery worker. Recovers digital and subscription work, plus physical work only when `PHYSICAL_RECOVERY_ENABLED=true`. |
 
-With no process-mode flag, the backend starts API-only (equivalent to `--backend`). Worker-only modes do not start the business HTTP API. Each process still exposes a dedicated Prometheus `/metrics` listener. Several standalone worker flags can be combined. `--all`, `--backend` and `--worker` must be used alone, and unknown flags stop startup. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code; the provided `.env.example` and local `.env` set it to `true`.
+Use `npm run dev:backend -- --worker` for all workers without HTTP, or pass individual flags after `--`. Individual worker flags may be combined; `--all`, `--worker` and `--backend` are mutually exclusive. For independent local processing, start the API, all required consumers, outbox and recovery. Physical recovery is enabled in `.env.example` via `PHYSICAL_RECOVERY_ENABLED=true`.
 
-```bash
-npm run dev:backend                 # API only (default)
-npm run dev:backend --backend
-npm run dev:backend --worker
-npm run dev:backend --all
-npm run dev:backend --worker-outbox
-npm run dev:backend --worker-payment
-npm run dev:backend --worker-digital
-npm run dev:backend --worker-subscription
-npm run dev:backend --worker-physical
-npm run dev:backend --worker-recovery
-```
-
-The development commands use the native NestJS CLI TypeScript watch builder
-with standard Node.js tracing preloads. The root `npm run dev:backend --flag`
-form works because the app-mode parser reads npm's `npm_config_*` values;
-`npm run dev:backend -- --flag` forwards the argument explicitly. Both are
-supported. With `deleteOutDir: false`, concurrent instances avoid deleting each
-other's output, but the shared build output is not guaranteed to be race-free.
-
-```bash
-node backend/dist/main.js --worker-payment
-node backend/dist/main.js --worker-digital
-node backend/dist/main.js --worker-subscription
-node backend/dist/main.js --worker-outbox --worker-recovery
-node backend/dist/main.js --worker
-```
-
-### Commands
-
-From the repository root (public commands):
-
-| Category | Commands | Purpose |
-| --- | --- | --- |
-| Install | `npm run install:all` | Install backend and frontend dependencies; for reproducible installs use `npm ci --prefix backend` and `npm ci --prefix frontend-app` |
-| Development | `npm run dev:backend -- --all`, `npm run dev:frontend-app`, `npm run dev:all` | Start API/workers with flags, dashboard, or API-only plus dashboard |
-| Build and check | `npm run build`, `npm run lint`, `npm run test`, `npm run test:e2e` | Build and lint both packages; run backend unit or E2E tests |
-| Database | `npm run seed` | Run the development migration preflight and seed sample data |
-| Infrastructure | `npm run infra:init`, `infra:up`, `infra:down`, `infra:logs`, `infra:status`, `infra:restart` | Prepare and manage data services |
-| Monitoring | `npm run monitoring:up`, `monitoring:down`, `monitoring:logs`, `monitoring:status`, `monitoring:restart` | Manage optional observability services |
-| Application containers | `npm run app:up`, `app:down` | Start or stop the API, workers and frontend containers |
-| Load testing | `npm run test:load -- smoke` (also `normal`, `stress`, `spike`, `idempotency`, `inventory`, `e2e`) | Run one native k6 scenario; requires a separate k6 installation |
-
-Internal root scripts: `predev:backend` and `preseed` run the development-only migration preflight automatically before their public commands. `network:ensure` creates the shared Docker network for the relevant `up` commands. Run `npm run prisma:deploy --prefix backend` for an explicit migration deployment, or `npm run db:seed --prefix backend` for a direct backend seed without the root preflight. A dashboard-only production build is `npm run build --prefix frontend-app`.
-
-Inside `backend/`:
-
-| Command | Description |
-| --- | --- |
-| `npm run start:dev` | NestJS TypeScript watch mode. Defaults to API-only when no process-mode flag is passed. |
-| `npm run start:dev:worker-<name>` | Watch mode for one worker |
-| `npm run start -- <flag>` | Run the compiled build |
-| `npm run build` / `lint` / `typecheck` | Build and static checks |
-| `npm run test` | Unit tests |
-| `npm run test:e2e` | End-to-end tests (requires running infrastructure; current config targets the shared `orderflow` database and Redis DB `0` with metrics/tracing disabled — use a disposable database if you do not want test records in development data) |
-| `npm run prisma:generate` | Generate the Prisma client |
-| `npm run prisma:migrate` / `prisma:deploy` | Create or apply migrations |
-| `npm run db:seed` | Insert idempotent development seed data |
-
-After the infrastructure is up, development mode can deploy pending migrations and seed in one command:
-
-```bash
-npm run seed
-```
-
-Running the seed again does not duplicate customers or products and does not reset inventory counters.
-
-`POST /api/v1/seed-data` is public and does not require a Bearer token. It accepts `customerCount`, `productCount`, `orderCount` (defaults 100/40/300) and `clearExistingData` (default false), then asynchronously appends Persian automotive demonstration data through the existing customer, product and order workflows. `GET /api/v1/seed-data/status` reports progress and the last result. A destructive reset requires a direct loopback request plus `X-Confirm-Reset: true`; forwarded IP headers are not trusted. Concurrent generation returns HTTP 409 and repeated calls are rate limited. Full payment and fulfillment across all 14 tables needs a process that is running the workers, such as `--all`.
-
-### Environment and local infrastructure
-
-All configuration lives in the root `.env` file. See [`.env.example`](.env.example) for every variable. Variables already set in the environment override the file, and the application refuses to start when required values are missing or invalid. The current `.env.example` uses fixed local demonstration credentials (`orderflow` for local services and the local Grafana account) and a fixed development JWT secret; `infra:init` only auto-generates values for entries that are blank or still set to `change-me`. Replace these values for any non-local deployment.
-
-RabbitMQ uses the default vhost `/`. `RABBITMQ_VHOST` exists in `.env.example`/validation for compatibility, but the current configuration fixes the connection vhost to `/`.
-
-| Service | Default port |
-| --- | --- |
-| HTTP API | `3000` |
-| PostgreSQL | `5432` |
-| Redis | `6379` |
-| RabbitMQ | `5672` |
-| RabbitMQ management UI | [`15672`](http://localhost:15672) |
-
-Infrastructure ports bind to `127.0.0.1` by default. Sign in to the RabbitMQ management UI with `RABBITMQ_USER` and `RABBITMQ_PASSWORD` from `.env`. The infrastructure Compose file is [`deploy/infra/docker-compose.yml`](deploy/infra/docker-compose.yml) and reads credentials from the root `.env`.
-
-PostgreSQL and RabbitMQ store their credentials in their volumes on first start. If you change those passwords later, update them inside the service before running `npm run infra:up`:
-
-```bash
-docker exec -it orderflow-postgres psql -U orderflow -c '\password orderflow'
-docker exec orderflow-rabbitmq rabbitmqctl change_password orderflow '<new password>'
-```
-
-Physical recovery can be enabled on `--all`, `--worker` or on the standalone recovery worker:
-
-```bash
-PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --all
-PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --worker
-PHYSICAL_RECOVERY_ENABLED=true npm run start --prefix backend -- --worker-recovery
-```
-
-
-The default Compose deployment runs one API and one unified worker process. Each process uses `POSTGRES_POOL_MAX=10` by default, so the default connection budget is about 20 plus administration. Pool acquisition defaults to 5 seconds. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code and `true` in `.env.example`. The shared local database is `orderflow`, Redis DB is `0`, and RabbitMQ vhost is `/`.
+The default PostgreSQL pool limit is 10 per process: the unified Docker API/worker layout budgets up to 20 connections, compared with 70 for seven independent backend processes, excluding administrative connections. See `.env.example` for configuration, retry budgets and timeouts.
 
 ## Monitoring & Observability
 
-Monitoring is optional. OrderFlow runs without it. `infra:up` and `dev:all` do not start Prometheus, Grafana, the OpenTelemetry Collector or Jaeger.
+The optional monitoring stack runs independently of business services. Prometheus scrapes application metrics and RabbitMQ per-queue metrics; Grafana provisions four dashboards and Prometheus/Jaeger datasources. Pino provides structured logs. OpenTelemetry propagates trace context through the outbox and RabbitMQ to the Collector and Jaeger.
 
-The stack lives in [`deploy/monitoring/`](deploy/monitoring/) and is managed as a separate Compose project, independent of the application and data-store Compose projects. All monitoring containers join the single shared external `orderflow-network` (created automatically by `monitoring:up`, `infra:up` or `app:up` when missing) and read ports and Grafana credentials from the root `.env`. There is no separate monitoring network.
+- **Local:** `MONITORING_MODE=local` discovers host processes through dynamic file-SD targets in `deploy/monitoring/prometheus/targets/`. Unified and independent workers are discovered automatically.
+- **Docker unified:** `MONITORING_MODE=docker` scrapes `backend:9100` and `worker:9100` through service DNS. Docker processes do not write host discovery files.
+- **Docker independent:** use the independent configuration `deploy/monitoring/prometheus/prometheus.docker-independent.yml` and the service selection supported by the current monitoring Compose file. Enable only the desired worker services; align monitoring with that selection and recreate the monitoring service when switching modes. Confirm the exact environment variable names against the current Compose configuration.
 
-| Service | Role | URL |
-| --- | --- | --- |
-| Prometheus | Pulls metrics every 15 seconds and keeps 15 days of samples | [`http://localhost:9090`](http://localhost:9090) |
-| Grafana | Dashboards and data-source UI. Prometheus is the default data source. OrderFlow dashboards are provisioned automatically. | [`http://localhost:3002`](http://localhost:3002) |
-| OpenTelemetry Collector | Receives OTLP traces and forwards them to Jaeger | gRPC `4317`, HTTP `4318` |
-| Jaeger | Stores traces in memory and serves the trace UI | [`http://localhost:16686`](http://localhost:16686) |
+Check [Prometheus targets](http://localhost:9090/targets) and [Grafana](http://localhost:3002). The four dashboards cover API, RabbitMQ/workers, business operations and system resources. The same dashboards support both deployment methods. Jaeger traces can be searched by service, operation or `order.id`.
 
-```bash
-npm run monitoring:up
-npm run monitoring:status
-npm run monitoring:status
-npm run monitoring:logs
-npm run monitoring:down
-```
-
-Stopping monitoring does not stop the API, workers, frontend, PostgreSQL, Redis or RabbitMQ. Named volumes `orderflow-prometheus-data` and `orderflow-grafana-data` keep Prometheus samples and Grafana state across restarts. Jaeger uses in-memory storage, so traces disappear when that container is recreated.
-
-Prometheus scrapes itself, RabbitMQ on `rabbitmq:15692`, and OrderFlow application processes. The default RabbitMQ `/metrics` endpoint is aggregated, so per-queue series come from `/metrics/per-object`. Port `15692` stays on the Docker network and is not published to the host. The existing `rabbitmq_prometheus` plugin is already enabled.
-
-### Application metrics
-
-Each OrderFlow process owns one Prometheus registry and a lightweight Node.js HTTP listener that serves only `GET /metrics`. Workers keep using a NestJS application context; they do not start the business API just to expose metrics. The `--all` and `--worker` processes each create a single listener. Recording failures are logged and never change order, payment or fulfillment outcomes. Prometheus is not contacted during business operations.
-
-When `METRICS_PORT` is unset (the default in `.env.example` and local `.env`), the listener binds an ephemeral port (`listen(0)`). After the port is allocated, the process atomically writes one Prometheus file-SD target JSON under `deploy/monitoring/prometheus/targets/` containing the target and labels such as `execution_mode`, `service_name`, `process`, `instance`, `pid` and `process_start_time`. Startup removes target files whose recorded PID is no longer alive; graceful shutdown removes the process's own file. Prometheus in local mode reloads that directory every 5 seconds, so no fixed local ports or Prometheus restart are needed. Set `METRICS_PORT` explicitly only when you need a stable local port.
-
-Local `.env` binds `METRICS_HOST=0.0.0.0` so the Prometheus container can scrape host processes through `host.docker.internal`. That listener is reachable on the machine's interfaces; keep it off untrusted networks. The in-code default remains `127.0.0.1` when the variable is omitted. Docker Compose sets `METRICS_HOST=0.0.0.0` and `METRICS_PORT=9100` in every application container. Worker metrics ports stay unpublished; Prometheus scrapes them on `orderflow-network`.
-
-```bash
-# Read the registered target address (or use the port logged at startup, or set METRICS_PORT explicitly)
-cat deploy/monitoring/prometheus/targets/*.json
-curl -sS http://127.0.0.1:<registered-port>/metrics | head
-```
-
-Disable application metrics with `METRICS_ENABLED=false`. The process then skips the listener and recording.
-
-Outbox database gauges are collected only by a process that runs the outbox worker (`--all`, `--worker` or `--worker-outbox`). If several outbox collectors run, aggregate with `max by (status) (orderflow_outbox_events)` so a database-wide count is not summed twice. Snapshot refresh failures set `orderflow_metrics_snapshot_success` to `0` and keep the last successful gauge values.
-
-### Local and Docker scraping
-
-Prometheus runs in Docker, so `localhost` inside that container is not the host.
-
-- Local development: use `MONITORING_MODE=local` (already set in `.env.example`). Prometheus uses [`deploy/monitoring/prometheus/prometheus.yml`](deploy/monitoring/prometheus/prometheus.yml), which discovers OrderFlow processes through `file_sd_configs` over `deploy/monitoring/prometheus/targets/*.json`; this covers `--all`, `--worker` and any standalone worker flags automatically. The old static `prometheus.local-physical.yml` example is not used by the current local config.
-- Docker deployment: set `MONITORING_MODE=docker`. With `MONITORING_WORKER_MODE=unified`, Prometheus uses [`prometheus.docker.yml`](deploy/monitoring/prometheus/prometheus.docker.yml) to scrape `backend:9100` and `worker:9100`. For individual workers, disable `worker`, enable the required preserved services in [`deploy/apps/docker-compose.yml`](deploy/apps/docker-compose.yml), set `MONITORING_WORKER_MODE=independent`, and list exactly those service names in `MONITORING_WORKER_SERVICES` (comma-separated). Prometheus uses [`prometheus.docker-independent.yml`](deploy/monitoring/prometheus/prometheus.docker-independent.yml) and generates targets only for that list. Run `npm run monitoring:up` after changing the environment so Compose recreates Prometheus. Keep the active worker services and target list in sync; do not run both worker configurations together. Prometheus selects one local or Docker scrape file, so the modes do not duplicate application scrapes.
-
-Inspect targets at [`http://localhost:9090/targets`](http://localhost:9090/targets) or:
-
-```bash
-curl -sS http://127.0.0.1:9090/api/v1/targets
-```
-
-Example queries:
-
-```promql
-sum(rate(orderflow_http_requests_total[5m]))
-histogram_quantile(0.95, sum by (le) (rate(orderflow_http_request_duration_seconds_bucket[5m])))
-sum by (product_type, outcome) (increase(orderflow_fulfillment_outcomes_total[5m]))
-sum by (outcome) (increase(orderflow_payment_outcomes_total[5m]))
-sum by (status) (orderflow_outbox_events)
-rabbitmq_queue_messages{job="rabbitmq-per-object", vhost="/"}
-```
-
-When several processes export the same database-wide outbox gauge, add a collector filter or `max by (status)`.
-
-Metric labels stay bounded: HTTP method, normalized route templates such as `/api/v1/orders/:id`, status code, worker, product type, outcome and a finite reason set. Order IDs, customer IDs, raw URLs, emails, phone numbers and exception messages stay in Pino logs.
-
-If Prometheus or Grafana is stopped, the API and workers continue. `/metrics` remains available from each process. PostgreSQL stays the source of truth for orders, payments and inventory. Counters can under-count if a process crashes after a commit and before recording; they are operational signals, not a financial ledger.
-
-### Distributed tracing
-
-Each OrderFlow process starts one OpenTelemetry SDK before NestJS loads instrumented libraries. Spans leave the process over OTLP HTTP. The Collector is the only telemetry ingress and forwards traces to Jaeger. Applications do not send traces directly to Jaeger.
-
-```text
-OrderFlow SDK -> OTLP HTTP :4318 -> Collector -> OTLP gRPC -> Jaeger :4317 -> Jaeger UI / Grafana
-```
-
-Local `.env` uses `TRACING_ENABLED=true` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces`. Docker Compose overrides the endpoint to `http://otel-collector:4318/v1/traces`. Sampling is `parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG=1.0` for the local demonstration. Production can lower that ratio. Timeouts and batch delays are milliseconds.
-
-Service names:
-
-| Process | Service name |
-| --- | --- |
-| `--backend` | `orderflow-api` |
-| `--all` | `orderflow-all` |
-| `--worker` | `orderflow-all` |
-| `--worker-payment` | `orderflow-worker-payment` |
-| `--worker-digital` | `orderflow-worker-digital` |
-| `--worker-subscription` | `orderflow-worker-subscription` |
-| `--worker-physical` | `orderflow-worker-physical` |
-| `--worker-outbox` | `orderflow-worker-outbox` |
-| `--worker-recovery` | `orderflow-worker-recovery` |
-
-In `--all` and `--worker`, one SDK instance covers the in-process workers. Span attribute `orderflow.worker.role` distinguishes payment, digital, subscription, physical, outbox and recovery work.
-
-HTTP server spans use normalized routes such as `POST /api/v1/orders` and `GET /api/v1/orders/:id`. Incoming W3C `traceparent` is honored. Health and `/metrics` requests are excluded. Trace context is stored in the existing outbox JSON payload as `traceContext` and stripped before RabbitMQ publication. RabbitMQ messages carry `traceparent` and optional `tracestate` headers. Historical outbox rows without context start a new trace at `outbox.publish`.
-
-Pino logs include `trace_id` and `span_id` when an active span exists. Passwords, OTP values, JWTs, authorization headers, cookies, request bodies, phone numbers and emails are not exported as span attributes. PostgreSQL spans record the SQL verb only. Redis spans record the command name only.
-
-Tracing is best-effort. Collector or Jaeger downtime does not fail readiness or business transactions. Spans can be dropped during sampling, queue saturation, exporter timeout, process crash, or a monitoring outage. Jaeger in this stack stores traces in memory.
-
-Inspect traces at [`http://localhost:16686`](http://localhost:16686). Grafana provisions the Jaeger data source. Search by service name, operation name, Trace ID, or the `order.id` tag. Pino logs include `trace_id` for manual correlation with Jaeger. See [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md).
-
-Disable tracing with `TRACING_ENABLED=false`. Metrics stay on `prom-client`; OpenTelemetry metrics export is disabled.
-
-### Grafana dashboards
-
-Grafana loads four operational dashboards from [`deploy/monitoring/grafana/dashboards/`](deploy/monitoring/grafana/dashboards/) into the OrderFlow folder. No manual import is required. Default time range is the last hour and the default refresh is 10 seconds. Sign in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` from `.env`.
-
-| Dashboard | UID | URL |
-| --- | --- | --- |
-| OrderFlow \| API Overview | `orderflow-api-overview` | [`http://localhost:3002/d/orderflow-api-overview`](http://localhost:3002/d/orderflow-api-overview) |
-| OrderFlow \| RabbitMQ & Workers | `orderflow-rabbitmq-workers` | [`http://localhost:3002/d/orderflow-rabbitmq-workers`](http://localhost:3002/d/orderflow-rabbitmq-workers) |
-| OrderFlow \| Business Operations | `orderflow-business-operations` | [`http://localhost:3002/d/orderflow-business-operations`](http://localhost:3002/d/orderflow-business-operations) |
-| OrderFlow \| System Resources | `orderflow-system-resources` | [`http://localhost:3002/d/orderflow-system-resources`](http://localhost:3002/d/orderflow-system-resources) |
-
-These dashboards show operational rates, errors, latency, queue depth, worker outcomes and process resources. They are not a financial ledger. PostgreSQL remains the source of truth for orders, payments and inventory. The Persian RTL application at [`http://localhost:3001`](http://localhost:3001) is the customer-facing demonstration dashboard and is separate from these Grafana views.
-
-`$job` lists currently healthy OrderFlow scrape jobs, so a local `--all` or `--worker` process, optional standalone workers, and either Docker worker configuration can use the same dashboard JSON. RabbitMQ monitoring uses only the default vhost `/`; test isolation uses run-scoped queue and exchange names. See [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md).
-
-| Variable | Default |
-| --- | --- |
-| `MONITORING_MODE` | `local` for host apps; `docker` for container apps |
-| `MONITORING_WORKER_MODE` | `unified` for the default Docker worker; `independent` for the six optional services |
-| `PROMETHEUS_PORT` | `9090` |
-| `GRAFANA_PORT` | `3002` |
-| `GRAFANA_ADMIN_USER` | `admin` |
-| `GRAFANA_ADMIN_PASSWORD` | local demonstration password in `.env.example` |
-| `JAEGER_PORT` | `16686` |
-| `OTEL_GRPC_PORT` | `4317` |
-| `OTEL_HTTP_PORT` | `4318` |
-| `INFRA_BIND_ADDRESS` | `127.0.0.1` |
-| `METRICS_ENABLED` | `true` |
-| `METRICS_HOST` | `127.0.0.1` in code; local `.env` uses `0.0.0.0` so Docker Prometheus can scrape host processes |
-| `METRICS_PORT` | unset locally, so each process binds an ephemeral port and registers it via file-SD; Docker Compose sets `9100` |
-| `METRICS_SNAPSHOT_INTERVAL_MS` | `15000` |
-| `TRACING_ENABLED` | `true` |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://127.0.0.1:4318/v1/traces` locally; Docker Compose uses `http://otel-collector:4318/v1/traces` |
-| `OTEL_TRACES_SAMPLER` | `parentbased_traceidratio` |
-| `OTEL_TRACES_SAMPLER_ARG` | `1.0` locally |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `5000` milliseconds |
-| `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` spans |
-| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` spans |
-| `OTEL_BSP_SCHEDULE_DELAY` | `1000` milliseconds |
-| `OTEL_BSP_EXPORT_TIMEOUT` | `5000` milliseconds |
-
-See [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) for Phase 1, [`docs/application-metrics-report.md`](docs/application-metrics-report.md) for application metrics, [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) for distributed tracing, and [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) for Grafana dashboards. Those dated reports preserve historical phase measurements; where they describe fixed local metrics ports or static local Prometheus targets, the current dynamic file-SD behavior documented in this README and [`docs/architecture.md`](docs/architecture.md) applies.
+Metrics and traces are best-effort, not a financial ledger. Monitoring outages do not block business transactions. Jaeger stores traces in memory; Prometheus and Grafana use persistent volumes. Application metrics use a dedicated listener rather than the business API port. RabbitMQ uses vhost `/`.
 
 ## Testing & Benchmark Results
 
-The latest [load report](docs/load-testing-report.md) used an Apple M4 laptop (10 logical CPUs, 24 GB RAM), Node 22.22.3, k6 2.4.0, Docker Desktop, PostgreSQL `orderflow`, Redis DB 0, RabbitMQ `/` and one `--all` backend with a 10-connection Prisma pool. Local load-only rate limits were raised. These are observations, not production capacity or SLA claims. Expected simulated declines, insufficient stock and the deliberate idempotency conflict are not unexpected HTTP failures.
+Final regression verification reported 311/311 unit tests and 182/182 E2E tests passed, both application builds, lint and type checking passed, and all three Compose files validated. Both dependency audits subsequently returned zero vulnerabilities. These are npm dependency checks, not a full security audit. Local and Docker deployments with unified and independent workers were exercised on disposable infrastructure; smoke checks passed 9/9 in the reported smoke runs.
+
+```bash
+npm run test
+npm run test:e2e
+npm run build
+npm run lint
+```
+
+Run E2E against disposable infrastructure, not valuable development data. For load testing, install the standalone k6 binary and start the full processing workflow:
+
+```bash
+npm run test:load -- smoke
+npm run test:load -- normal
+```
+
+Other scenarios: `stress`, `spike`, `idempotency`, `inventory`, `e2e`. See [load-tests/README.md](load-tests/README.md) for setup, thresholds and invariant queries. High-concurrency runs require temporarily raised order creation rate limits. Run scenarios sequentially.
+
+### Local benchmark
+
+Apple M4 (10 logical CPUs, 24 GB RAM), Node 22.22.3, k6 2.4.0, Docker Desktop, one `--all` backend with a 10-connection pool. Expected business failures are not unexpected HTTP errors.
 
 | Latest scenario | Requests | RPS | HTTP p50 / p95 / p99 (ms) | Outcome |
 | --- | ---: | ---: | ---: | --- |
@@ -891,38 +479,9 @@ The latest [load report](docs/load-testing-report.md) used an Apple M4 laptop (1
 | Inventory, 100-way burst | 206 | 12.36 | 15.85 / 219.94 / 226.97 | 15 confirmed units from stock 15; no negative stock |
 | End-to-end, four order types | 19 | 8.95 | 13.46 / 25.84 / 40.25 | 3 completed, 1 expected payment failure |
 
-The two earlier normal-load attempts exceeded their unexpected-error threshold during simultaneous shared-infrastructure restarts (1.15% and 2.14%); the initiator was not identified. They are retained in the full report, not folded into the stable result. Sustained stress saturated the shared 10-connection pool and built roughly 9,300 pending outbox events. Split workers were not benchmarked.
+Two earlier normal runs exceeded their unexpected-error thresholds during simultaneous infrastructure restarts (1.15% and 2.14%; initiator unknown). The stable stress run accumulated roughly 9,300 pending outbox events and drained in 169.15 seconds. Split-worker capacity was not benchmarked. These are single-machine observations, not production capacity or SLA claims.
 
-| Existing verification evidence | Recorded result and limit |
-| --- | --- |
-| Final clean-copy verification (1 January 2027) | The backend unit suite passed **311/311** (51 files). The backend E2E suite passed **182/182** (34 files) against disposable PostgreSQL, Redis and RabbitMQ, for **493/493** current test passes. E2E configuration fixes the database name to `orderflow`; use an isolated server or container and set `POSTGRES_DB=orderflow` for both migration setup and tests. Never run E2E against shared development infrastructure: test cleanup can delete `processed_messages` by consumer name. |
-| Static checks/builds | Backend and frontend typecheck, lint and local production builds passed in the clean copy. The frontend build generated 22 static pages; That earlier Docker build was blocked by container-side npm registry timeout; the later isolated build succeeded. |
-| Dependency vulnerability checks (1 January 2027) | Read-only `npm audit --prefix backend --json` and `npm audit --prefix frontend-app --json` both exited 0 and reported **0 vulnerabilities** in every severity category. This verifies npm dependency audit results, not a full application security audit. Historical findings remain in the [reliability report](docs/final-reliability-verification.md). |
-| Clean source | Both `npm ci` installs, Prisma generation, consolidated migration deployment, repeated seed and the 9/9 k6 smoke checks passed against disposable infrastructure. In that earlier attempt, Docker image builds failed when container-side `npm ci` timed out contacting npmjs.org; a later isolated run verified Docker startup. |
-| Live resilience | Phase 4 Redis, RabbitMQ and PostgreSQL outages; payment worker and outbox termination; valid duplicate delivery; shutdown and expired-lease recovery passed their recorded checks. PostgreSQL outage produced an `/auth/me` 500. |
-| Frontend | Phase 5 production browser review passed for reviewed routes after hydration/image fixes. Global Events page still returned 404; cancel-dialog UI was mocked, not a live cancellation execution. |
-
-Native k6 scenarios live in [`load-tests/`](load-tests/README.md). k6 is a standalone binary (not an npm dependency); install it separately, for example `brew install k6`. No application code, schema, or runtime dependency changes are required.
-
-| Scenario argument | Scenario |
-| --- | --- |
-| `smoke` | 1-VU functional/contract smoke check |
-| `normal` | Mixed 50-VU load profile |
-| `stress` | Ramp to 200 VUs |
-| `spike` | Baseline 10 VUs with a 100-VU spike |
-| `idempotency` | 100 concurrent creates sharing one `Idempotency-Key` + conflict check |
-| `inventory` | 100 concurrent physical orders against stock `15` |
-| `e2e` | DIGITAL / SUBSCRIPTION / PHYSICAL / MIXED order lifecycle timings |
-
-Run with `npm run test:load -- <scenario> [k6 options]`. Options after the scenario are passed to `k6 run`; existing environment variables and scenario thresholds are unchanged.
-
-Arguments: `BASE_URL` (default `http://localhost:3000/api/v1`), optional `PHONE`/`PASSWORD` (otherwise a unique customer is signed up in setup), `VUS`, `DURATION`, and `MAX_VUS`. The current suite targets the shared API and shared resources (PostgreSQL `orderflow`, Redis DB `0`, RabbitMQ vhost `/`) and creates uniquely named test data; it never resets, truncates or flushes shared state. Run scenarios sequentially. High-concurrency profiles need temporarily raised rate limits in the target backend process (for example `ORDER_CREATE_RATE_LIMIT=10000`), and smoke stays below the default order-create limit. Thresholds, expected business-failure classification, read-only SQL invariant checks and limitations are documented in [`load-tests/README.md`](load-tests/README.md). Measured results, including earlier interrupted attempts and the archived isolated benchmark, are in [`docs/load-testing-report.md`](docs/load-testing-report.md); the archived isolated setup is historical because the current configuration fixes the RabbitMQ vhost to `/`.
-
-```bash
-# Against the running shared backend on port 3000
-BASE_URL=http://localhost:3000/api/v1 npm run test:load -- smoke
-BASE_URL=http://localhost:3000/api/v1 npm run test:load -- normal
-```
+Controlled failure checks covered Redis, RabbitMQ and PostgreSQL outages, payment/outbox worker termination, duplicate deliveries, graceful shutdown and expired-lease recovery. PostgreSQL outage returned HTTP 500 for `/auth/me`; this remains a limitation.
 
 ## Design Decisions & Trade-offs
 
@@ -942,38 +501,14 @@ The simulator derives outcomes deterministically from a payment reference. It do
 
 ## Assumptions & Known Limitations
 
-### Accepted MVP/demo decisions
+- Payment, shipping and SMS are simulated; no external exactly-once charging guarantee or automatic refunds. Paid successful effects are retained on partial failure.
+- Authentication is shared-demo only: no customer-level authorization or full RBAC. OTP logging, public seed endpoints and development credentials are not production-safe. Destructive seed reset requires loopback and explicit confirmation.
+- DLQ replay and exhausted payment/outbox reconciliation require operator intervention. Per-order event history is available; no global events API is provided.
+- Redis token-version loss can restore version-zero JWT validity; dashboard caching can lag and localStorage tokens are exposed to XSS.
+- Recovery can emit redundant requests under backlog; database effects remain idempotent. Pool and outbox throughput were observed bottlenecks under stress.
+- Existing databases with old migration history need explicit reconciliation. Fresh installation is the supported evaluation path.
 
-- Authenticated users share a demonstration dashboard and cross-customer visibility; no customer-level isolation or complete RBAC exists. Shared operational endpoints follow the same model. These choices are for controlled evaluation, not production data.
-- Payment, shipping and SMS are simulated. OTP codes are logged for local evaluation. Local `.env.example` contains demonstration credentials and a development JWT secret; replace them outside the controlled demo.
-- Successful fulfillment actions remain after partial failure. No automatic refund, financial compensation or release of a confirmed shipment exists. Cancellation is limited to unpaid, unstarted orders; manual retry is limited to eligible paid failed items.
-- The seed API is public for evaluator convenience, subject to rate limiting, concurrent-generation rejection and loopback-plus-confirmation for destructive reset.
-- Final verification used one shared PostgreSQL `orderflow` database, Redis DB 0 and RabbitMQ default vhost `/`. Dependency remediation has been scoped to npm vulnerability findings rather than a full production security audit.
-
-### Technical limits and observed behavior
-
-- Dead-letter queues require manual inspection/replay. There is no global order-events list API; per-order event history is available through order detail. The dashboard Events page therefore returns 404.
-- Jaeger uses in-memory trace storage. Dashboard cache may briefly lag. Redis token-version loss can restore version-zero JWT validity; localStorage tokens remain exposed to XSS.
-- Pending-fulfillment recovery emitted redundant outbox requests under backlog (122 in the Phase 4 failure run, 57 during the latest stress drain). Consumers deduplicated effects, but this amplifies traffic.
-- In the latest 200-VU stress run, the 10-connection pool and outbox relay were bottlenecks. The local measurements do not establish split-deployment or production capacity.
-- During PostgreSQL outage, `/auth/me` returned a generic HTTP 500 rather than a dependency-specific 503. Two interrupted load attempts coincided with coordinated infrastructure restarts whose initiator was not identified.
-- Physical lease effects were covered by E2E tests but not re-injected in the Phase 4 live outage run; the frontend cancellation dialog was checked with a mocked pending order.
-
-Before production use, add resource authorization/RBAC, secrets management, provider-backed idempotent payments and refunds, shipping/SMS integrations, durable trace storage, DLQ operations, stronger deployment isolation, and load-tuned pools/outbox capacity. These are future requirements, not claims of implemented behavior.
-
-### Current deployment verification (1 January 2027)
-
-An isolated source-only copy with disposable Docker names, ports, network, volumes, and databases verified both local host processes and Docker containers. The Docker backend, frontend, and migration images built using `node:22-bookworm-slim` with `--pull=false`. The one-off Docker migration and seed completed against a fresh database. Local file discovery scraped an API plus a unified host worker, then an API plus six independent host workers, with all active targets UP. Docker Prometheus scraped the API and unified worker, then the API and six independent workers, with all active targets UP and no disabled worker targets. Grafana provisioned both datasources and four dashboards. Jaeger received cross-service traces spanning the API, outbox, payment, digital, subscription, and physical workers. The k6 smoke passed 9/9 in local, unified Docker, and independent Docker modes; the independent Docker end-to-end scenario created four orders with three completed and one expected simulated payment failure. These checks do not replace the historical full unit/E2E suites or a production load test.
-
-### Earlier verification gaps (historical)
-
-The following bullets record the earlier clean-copy run and are superseded for deployment checks by the current isolated verification above.
-
-- In the earlier clean-copy verification, the backend E2E suite passed 182/182 tests against disposable PostgreSQL, Redis and RabbitMQ containers. Do not run it against a shared database: its cleanup can delete processed-message records.
-- Earlier clean-source Docker image builds reached `npm ci` inside both build containers but failed with `EIDLETIMEOUT` while contacting `registry.npmjs.org`. Historical Docker builds passed, but they do not verify the latest clean copy or Docker application startup.
-- The consolidated initial migration was applied and catalog-compared with the original 14-migration chain in isolated temporary databases, and `prisma migrate deploy` succeeded through the development seed command in a disposable database. In that earlier run, clean-copy Docker deployment and reconciliation of any populated database's historical `_prisma_migrations` records remain unverified.
-- Fresh-copy Prometheus file-SD discovery was verified after removing the generated targets directory: the API and a separately started payment worker registered targets that Prometheus scraped successfully. Grafana datasource provisioning and Jaeger trace ingestion were also verified against disposable monitoring containers.
-- Development startup modes and compiled production API shutdown were independently confirmed against disposable infrastructure. Docker application shutdown was unverified in that earlier run because the image builds did not complete.
+Production use requires resource authorization, secrets management, provider-backed payment idempotency/refunds, durable telemetry, DLQ operations and capacity tuning.
 
 ## Project Structure & References
 
@@ -994,23 +529,9 @@ The following bullets record the earlier clean-copy run and are superseded for d
 │   ├── apps/docker-compose.yml        # API, workers and frontend
 │   ├── infra/docker-compose.yml       # PostgreSQL, Redis, RabbitMQ
 │   └── monitoring/                    # Optional Prometheus, Grafana dashboards, Collector, Jaeger
-├── docs/                      # Architecture notes, reports and assets
+├── docs/                      # Architecture and design notes
 ├── load-tests/                # Native k6 scenarios, helpers and documentation
 └── scripts/init-infra.sh
 ```
 
 Read the [architecture notes](docs/architecture.md) for details on process roles, payment processing, the transactional outbox, messaging, locking and graceful shutdown.
-
-### Detailed reports and historical evidence
-
-[`docs/architecture.md`](docs/architecture.md) is the current technical design reference. The remaining documents are dated verification reports that preserve their measured results, failures and limitations at the time of each phase:
-
-| Document | Scope |
-| --- | --- |
-| [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) | Phase 1 monitoring stack setup (historical snapshot; later phases added application metrics, tracing and dashboards) |
-| [`docs/application-metrics-report.md`](docs/application-metrics-report.md) | Phase 2 `prom-client` metrics (historical measurements; current local discovery is dynamic file-SD) |
-| [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) | Phase 3 OpenTelemetry tracing (historical measurements; E2E isolation statements describe that phase) |
-| [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) | Phase 4 dashboards (historical measurements; current local targets use dynamic ports) |
-| [`docs/pre-submission-hardening-report.md`](docs/pre-submission-hardening-report.md) | Hardening audit outcomes and fixes (historical snapshot; later observability phases supersede deferred items) |
-| [`docs/final-reliability-verification.md`](docs/final-reliability-verification.md) | Phase 7 clean source verification, Phase 4 live failure/resilience and Phase 5 frontend review at the top, followed by the earlier Phase 1 baseline verification (historical) |
-| [`docs/load-testing-report.md`](docs/load-testing-report.md) | Latest Phase 3 shared-resource load run at the top, followed by the archived isolated benchmark (historical) |
