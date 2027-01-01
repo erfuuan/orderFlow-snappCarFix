@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/snapp-carfix-logo.png" alt="Snapp CarFix logo" width="220" />
+<img src="logo.png" alt="Snapp CarFix logo" width="220" />
 
 # OrderFlow
 
