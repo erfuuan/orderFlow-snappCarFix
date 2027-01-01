@@ -1,6 +1,115 @@
 # OrderFlow final reliability verification
 
-This report records the focused reliability verification performed on 31 December 2026, before the Monitoring and Observability phase. A follow-up on the same day fixed the backend Docker `npm ci` lockfile failure and re-verified clean image builds, isolated Compose startup, and regression tests. Every status below comes from source inspection plus an actual test, Docker run, or isolated process measurement. No password, access token, or reusable OTP value is included.
+## Phase 7 — clean source installation and delivery verification (1 January 2027)
+
+**Overall verdict: PASS for clean source installation and runtime smoke testing, with documented external limitations.** Existing local Docker infrastructure and shared data were preserved.
+
+### Verification results
+
+- **PASS** — Clean source installation from the provided backend and frontend lockfiles succeeded.
+- **PASS** — Runtime smoke testing succeeded.
+
+### Limitations
+
+- **BLOCKED (external)** — Docker image builds were blocked by external Docker Hub connectivity.
+- **NOT VERIFIED** — Fresh empty-database migration execution was not verified.
+- **ACCEPTED LIMITATION** — Clean-copy metrics discovery had a bind-mount limitation.
+
+---
+
+## Phase 5 — frontend final review (1 January 2027)
+
+**Overall verdict: PASS, with documented limitations.** This section records the frontend browser review against the production frontend build on port 3001 with the live backend on port 3000 and the healthy local PostgreSQL, Redis, and RabbitMQ containers. Existing uncommitted work was preserved. No backend code, dependency, or API endpoint was added. No shared database was reset, no queue was purged, no Redis database was flushed, and no volume was deleted.
+
+### Issues found and fixed
+
+| Finding | Minimal change | Verification |
+| --- | --- | --- |
+| React production error `#418` (`Hydration failed because the server rendered HTML didn't match the client`) appeared on authenticated hard navigations and repeat visits. | `frontend-app/src/providers/auth-provider.tsx` now waits for the existing app-hydration store before resolving the stored session: `useSyncExternalStore(subscribeAppHydrated, getAppHydrated, getServerAppHydrated)` gates the session effect, matching the server loading shell before the auth shell swaps in. | Production rebuild completed. Repeated authenticated hard navigations across 10 routes and the full interaction run produced no `#418`, no `pageerror`, and no hydration console error. |
+| Auth pages requested `/images/auth-workshop.webp`, which does not exist in `frontend-app/public/` or in Git history, causing a 404 console error. | Removed the unused background layer and `WORKSHOP_SRC` reference from `frontend-app/src/features/auth/auth-layout.tsx`; the existing green gradient layers remain. | `/login`, `/signup`, and `/forgot-password` each loaded 200 with a valid wordmark image, no `auth-workshop` DOM reference, no 404, and no console error. |
+
+Because frontend source changed, `npm run typecheck`, `npm run lint`, and `npm run build` were rerun for `frontend-app`; all passed (23 generated routes). Previously completed lockfile, `npm ci`, audit, full multi-page/mobile, and RLS checks were not repeated unnecessarily.
+
+### Lockfile check
+
+- `frontend-app/package-lock.json` exists.
+- `git check-ignore -v frontend-app/package-lock.json backend/package-lock.json` exited 1 with no output, so neither lockfile is ignored by Git and both are tracked-eligible.
+
+### Browser interaction results
+
+All checks below used Playwright Chromium against the production frontend and live backend.
+
+| Area | Observed behavior | Verdict |
+| --- | --- | --- |
+| Signup | Empty submit showed required-field validation; valid signup returned 201, stored the access token, and reached the dashboard for the synthetic test customer. | **PASS** |
+| Logout and auth guard | Log out cleared the token and navigated to `/login`; visiting `/orders` while signed out redirected to `/login`. | **PASS** |
+| Login | Wrong password returned 401 and showed the invalid-credentials alert; correct password returned 200 and reached the dashboard. | **PASS** |
+| Password reset | Forgot-password returned 200; the simulated OTP was read programmatically from the backend log; wrong OTP returned 401 with the invalid/expired-code alert; correct OTP returned 200 and redirected to `/login`. Old password then returned 401 and the new password returned 200. | **PASS** |
+| Orders list | Ten rows per page; Next/Previous pagination, exact-order-ID search, status `FAILED` filter, from-date filter, and Refresh all returned 200 and updated the table. | **PASS** |
+| Create order dialog | Visible UUID `Idempotency-Key`; add/remove item; empty-submit validation; customer selection; digital product `Phase 5 Demo Digital` fixed quantity; estimate `1,000 Toman`; `POST /api/v1/orders` returned 201 with the idempotency header and navigated to order detail. The created test order `4d3756db-99c4-4bb8-bd92-c3d7920959cc` reached `COMPLETED` with one completed item. | **PASS** |
+| Order detail | Auto-refresh reached terminal status; manual Refresh status returned 200; summary, payment information, three timeline events, and event metadata JSON rendered. Retry order and Retry item were enabled on a paid failed order, both confirmation dialogs opened and dismissed via Cancel with no mutation request, and Cancel order was disabled for the failed order. | **PASS** |
+| Order cancel dialog UI | No eligible live `PENDING` order existed, so a client-side Playwright route interception supplied a mocked `PENDING` order response only. Cancel order was enabled, the confirmation dialog opened, and Keep order dismissed it without mutation. | **PASS (UI only)** |
+| `/orders/new` route | Direct navigation opened the Create order dialog; Close navigated back to `/orders`. | **PASS** |
+| Inventory detail | Inventory list navigated to `/inventories/[id]`; Refresh returned 200; restocking quantity `0` showed the validation toast without an API mutation; Back to inventory returned to `/inventories`. | **PASS** |
+| Events page limitation | `GET /api/v1/order-events` returned 404 because `backend/src/modules/order-events/order-events.controller.ts` is an empty controller with no GET route. The frontend showed the friendly error state (`Could not load data` and the missing-endpoint message) and Try again retried the same 404. No backend endpoint was added. | **ACCEPTED LIMITATION** |
+
+The only detail routes present are `/orders/[id]` and `/inventories/[id]`; both were exercised. Shipments has a list route only.
+
+### Browser error summary
+
+Across the final interaction run and targeted authenticated-navigation regression, there were **zero** page errors and **zero** hydration or missing-image console errors. Deliberate negative authentication tests produced their expected `401` responses. The only other console errors and HTTP responses at or above 400 were the expected three `404` responses from `/api/v1/order-events` on the Events page (initial load, automatic React Query retry, and manual Try again).
+
+### Limitations and cleanup
+
+- Live order cancellation confirmation was not executed because the shared database had no `PENDING` order with an unstarted payment; only the cancel-dialog opening and dismissal were checked with a mocked client response. No forced order state was created and no shared data was reset.
+- The Events page remains an accepted limitation pending a future backend read endpoint.
+- Frontend TypeScript, lint, and production build passed after the two frontend fixes.
+- Temporary frontend production server (port 3001), backend `--all` process (port 3000), and physical worker were stopped after verification; no application listeners remained on ports 3000, 3001, or 3011. Docker infrastructure containers were left healthy.
+
+---
+
+## Phase 4 — live failure and resilience run (1 January 2027)
+
+**Overall verdict: PASS, with an operational finding.** This section is the current Phase 4 run. The older verification below and the Phase 1 E2E results are separate evidence. The tests used the existing `orderflow` PostgreSQL database, Redis DB 0, and RabbitMQ vhost `/`. The shared PostgreSQL, Redis, and RabbitMQ containers were stopped one at a time after explicit approval and restored. No queue was purged, no Redis database was flushed, and no table or volume was deleted.
+
+### Preflight and coverage review
+
+Before testing, PostgreSQL, Redis, RabbitMQ, Prometheus, and Grafana were healthy. All main application queues had zero ready and unacknowledged messages and zero consumers; scoped outbox work and unresolved orders were zero. No backend, worker, or k6 workload was active. Existing dead-letter messages were preserved. The Phase 1 E2E suite had already passed 182 tests. In particular, `payments-rabbitmq.e2e-spec.ts`, `fulfillment-rabbitmq.e2e-spec.ts`, `payments-postgres.e2e-spec.ts`, `fulfillment-postgres.e2e-spec.ts`, `outbox-postgres.e2e-spec.ts`, `outbox-publisher.e2e-spec.ts`, and `physical-recovery.e2e-spec.ts` cover redelivery, duplicate claims, lease ownership, expired leases, retry, and DLQ behavior. Those automated tests were reviewed, not rerun as a substitute for the live checks below.
+
+### Live scenario results
+
+All timings are local observations, not service-level guarantees. Health means `/api/v1/health/live` and readiness means `/api/v1/health/ready`.
+
+| Scenario | Failure behavior and recovery evidence | Verdict |
+| --- | --- | --- |
+| 1. Redis temporary outage | The stop/check/restart cycle took approximately 3.6 s. Health stayed 200; readiness changed to 503 with Redis `down`; authenticated `/auth/me` returned 503. After restart, readiness recovered in 1.5 s and `/auth/me` returned 200. | **PASS** |
+| 2. RabbitMQ temporary outage | The stop/check/restart cycle took approximately 8.9 s. Health stayed 200; readiness was 503 with RabbitMQ `down`. Authenticated access stayed 200, and a test order was accepted with HTTP 201 into the transactional outbox while the broker was unavailable. Readiness recovered 6.6 s after restart. The order and its outbox event reached terminal/published states. | **PASS** |
+| 3. PostgreSQL temporary outage | The stop/check/restart cycle took approximately 5.9 s. Health stayed 200; readiness was 503 with PostgreSQL `down`; `/auth/me` returned 500. Readiness recovered in 1.5 s after restart, `/auth/me` returned 200, and the test records remained intact. | **PASS** |
+| 4. Worker termination during processing | A separate payment worker was killed while 6 payments were `PROCESSING` and 120 were `PENDING`. After restart, the recovery worker claimed the 6 expired leases (logged batch size 6 at 18:19:40 local); all 160 test payments became terminal: 128 succeeded, 32 expected simulator failures. | **PASS** |
+| 5. Outbox publisher termination | A separate publisher was killed after publishing 100 of 160 payment events, leaving 60 `PENDING`. Restart published the remainder in 1.63 s. Final scoped outbox count: 410 `PUBLISHED`, zero unpublished. | **PASS** |
+| 6. Duplicate message delivery | Three valid copies of one previously published payment envelope were routed through the existing exchange. The consumer logged duplicate detection; the target order still had one payment and one digital entitlement. | **PASS** |
+| 7. Graceful shutdown during jobs | A digital worker received SIGTERM with 5 items `PROCESSING` and 88 `PENDING`. It logged consumer shutdown and exited in 80 ms; its in-flight work finished or returned for redelivery. After restart, all 160 items were terminal (128 completed, 32 cancelled) within 1.17 s. | **PASS** |
+| 8. Expired processing lease recovery | The 6 payments left `PROCESSING` by the killed worker remained owned until lease expiry; the recovery worker logged a claim of exactly 6 after about one lease interval (60 s). All 6 subsequently became terminal, with no duplicate payment rows. Existing E2E tests separately cover stale-token rejection and outbox/fulfillment leases. | **PASS** |
+
+Two orders were created for the infrastructure outages: one completed and one failed from the payment simulator; neither remained open. The 160 worker-test orders settled as 128 completed and 32 expected payment failures. Read-only SQL scoped to those two test customers found zero unresolved orders, zero duplicate payments per order, zero duplicate digital entitlements per item, and zero unpublished outbox events (3 and 410 published respectively). A read-only global inventory check found zero negative rows. Main RabbitMQ queues and retry queues were empty after testing; all test application processes were stopped. PostgreSQL, Redis, RabbitMQ, and monitoring were healthy at final check. No tracked configuration or application code was changed.
+
+The worker run produced **122 extra digital fulfillment request outbox events** for already-requested items while the digital consumer was deliberately held back. The consumer treated them idempotently: 128 successful payments yielded exactly 128 entitlements and completed items. This is the same pending-recovery traffic amplification observed in Phase 3 under backlog. A minimal follow-up is to make pending recovery account for already published requests before emitting another event, then rerun its E2E coverage and load measurement. No code change was made in Phase 4.
+
+An initial manual duplicate-delivery probe sent a payload without the required outbox envelope. The consumer rejected it with `UNSUPPORTED_EVENT_TYPE` and dead-lettered all three copies, as designed. A corrected probe using the persisted event ID and valid envelope passed. The three probe messages remain in the payment DLQ under the no-purge constraint: its ready count rose from 25 to 28. They are test artifacts, not lost order work. Other pre-existing DLQ messages were untouched.
+
+### Phase 3 simultaneous restart investigation
+
+Retained Docker logs show coordinated, graceful shutdowns of the shared services during the two interrupted normal-load attempts: Redis received SIGTERM and saved its AOF/RDB state; PostgreSQL logged a fast shutdown request and administrator-terminated connections; RabbitMQ stopped listeners and closed connections for shutdown. The first shutdown began around 14:09:06 UTC and all three started again around 14:09:07 UTC. The second shutdown began around 14:13:38 UTC and they restarted around 14:13:53 UTC. Docker inspection showed no OOM kill or per-container restart count. Historical Docker events for that window were unavailable. The evidence supports an external coordinated stop/restart, but does **not** identify who or what initiated it. The Phase 3 HTTP 500/503 responses during those windows are consistent with that infrastructure interruption.
+
+### Measurement limits and remaining work
+
+Outage and worker timings came from the local controller, SQL state, and application logs; process metrics for the short-lived split workers were not retained after shutdown. The failure injection used digital-only worker records, so it did not retest physical inventory lease effects live; existing E2E tests cover those paths. The 500 response from `/auth/me` during PostgreSQL loss is a generic dependency error; mapping known database-unavailable errors to 503 would make client retry behavior clearer, subject to separate approval. The source of the Phase 3 coordinated restarts remains unknown. No Phase 5 work was started.
+
+---
+
+> **Historical baseline verification (31 December 2026).** The current latest results are the Phase 7 clean source verification, Phase 5 frontend review and Phase 4 live failure/resilience sections above. The original baseline report below predates the Monitoring and Observability phase: metrics and tracing had not yet been added, and the original `--all` mode did not start physical consumption. It also used isolated test databases, Redis DBs and RabbitMQ vhosts (for example `orderflow_e2e`, Redis DB 1 or 3 and isolated vhosts). Those were historical test environments, not current configuration: current E2E defaults use shared PostgreSQL `orderflow`, Redis DB `0` and vhost `/`, and current `--all` starts the payment, digital, subscription, physical, outbox and recovery workers (physical recovery gated by `PHYSICAL_RECOVERY_ENABLED`). The measurements, regression results and limitations below are preserved as historical evidence; current setup is in [`../README.md`](../README.md) and [`architecture.md`](architecture.md).
+
+This baseline report records the focused reliability verification performed on 31 December 2026, before the Monitoring and Observability phase. A follow-up on the same day fixed the backend Docker `npm ci` lockfile failure and re-verified clean image builds, isolated Compose startup, and regression tests. Every status below comes from source inspection plus an actual test, Docker run, or isolated process measurement. No password, access token, or reusable OTP value is included.
 
 Status labels used in this report:
 
@@ -16,7 +125,7 @@ Scope preserved throughout:
 - JWT token versions remain in Redis. No PostgreSQL token-version column was added.
 - Authorization, RBAC, cookies, and refresh tokens were not implemented.
 - The shared authenticated dashboard was preserved.
-- Metrics and tracing were not added.
+- Metrics and tracing had not been added at the time of this baseline verification; later phases added both (see the historical Phase 1–4 reports listed in [`../README.md`](../README.md)).
 - Historical development orders were not modified.
 - Existing DLQ messages were not purged or replayed.
 
@@ -893,8 +1002,10 @@ Isolated Compose then started backend `--backend`, workers payment, digital, sub
 | `--worker-physical` | `Worker started without HTTP server: physical` |
 | `--worker-outbox` | `Worker started without HTTP server: outbox` |
 | `--worker-recovery` | Fulfillment recovery started, payment recovery started, then `Worker started without HTTP server: recovery` |
-| `--all` | HTTP server listening; payment, digital, and subscription consumers started; outbox publisher started; payment and fulfillment recovery started. Physical consumption stayed off, matching the documented `--all` behavior. |
+| `--all` | HTTP server listening; payment, digital, and subscription consumers started; outbox publisher started; payment and fulfillment recovery started. Physical consumption stayed off in the 31 December build; that observation is superseded because current `--all` also starts the physical consumer. |
 | Isolated backend env | `POSTGRES_DB=orderflow_dockerfix`, `REDIS_DB=3`, `RABBITMQ_VHOST=orderflow-dockerfix` |
+
+> **Historical setup note.** The isolated `orderflow_dockerfix` / Redis DB `3` / `orderflow-dockerfix` vhost and the `--all` physical-consumption observation in this table describe the 31 December verification build. Current configuration hardcodes RabbitMQ vhost `/`, current E2E uses shared `orderflow` and Redis DB `0`, and current `--all` starts the physical consumer as well as recovery (physical recovery gated by `PHYSICAL_RECOVERY_ENABLED`). The remaining `--all` statement in the limitations list below is likewise historical.
 
 Development state after the isolated run:
 
@@ -924,7 +1035,7 @@ The isolated Compose stack and the isolated `--all` container were stopped after
 - Host `backend/node_modules` still contains leftover `chokidar@6.0.1` from the earlier investigation install. Development watch processes were kept running, so host `npm ci` was not executed.
 - Existing backend audit findings and frontend ESLint peer warnings remain. They did not block `npm ci` or the image builds.
 - `docker run --env-file .env` keeps the quotes around `FULFILLMENT_RECOVERY_CRON_EXPRESSION`. Compose strips those quotes. Isolated Compose startup used Compose, and that path started recovery successfully. The `.env` quoting was left unchanged.
-- `--all` still starts every implemented worker except physical. Physical consumption still requires `--worker-physical`.
+- (Historical, superseded) At the time of this baseline, `--all` started every implemented worker except physical and physical consumption required `--worker-physical`. Current `--all` starts the physical consumer too; physical recovery remains gated by `PHYSICAL_RECOVERY_ENABLED`.
 
 ### Interview questions
 

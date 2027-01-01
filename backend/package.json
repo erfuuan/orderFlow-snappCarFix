@@ -99,6 +99,8 @@
   },
   "overrides": {
     "minimatch": "11.0.33",
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.23.1",
+    "effect": "3.22.1",
+    "mysql2": "3.25.0"
   }
 }

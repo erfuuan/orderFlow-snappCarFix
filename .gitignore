@@ -17,6 +17,11 @@ deploy/monitoring/prometheus/targets/*.json
 .idea/
 .vscode/
 
+# Playwright temporary artifacts
+.playwright-mcp/
+playwright-report/
+test-results/
+
 # k6 load-test generated artifacts (summaries contain per-run test context)
 load-tests/results/
 load-tests/**/*.summary.json

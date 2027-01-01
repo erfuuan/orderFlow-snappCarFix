@@ -1,6 +1,8 @@
 # OrderFlow monitoring infrastructure report
 
-This report describes the Phase 1 monitoring and observability infrastructure added on 31 December 2026. Every status below comes from the files that were created and from commands that were actually run against the local Docker stack. Application metrics and distributed tracing instrumentation were not implemented.
+> **Historical Phase 1 report (31 December 2026).** This file preserves the measurements and scope of the Phase 1 monitoring infrastructure. At the end of Phase 1, application metrics, tracing instrumentation and application dashboards did not yet exist; Phases 2–4 later added `prom-client` metrics, OpenTelemetry tracing and four Grafana dashboards (see [`application-metrics-report.md`](application-metrics-report.md), [`distributed-tracing-report.md`](distributed-tracing-report.md) and [`grafana-dashboards-report.md`](grafana-dashboards-report.md)). The current technical design is in [`architecture.md`](architecture.md) and setup is in [`../README.md`](../README.md).
+
+This report records the Phase 1 monitoring and observability infrastructure added on 31 December 2026. Every status below comes from the files that were created and from commands that were actually run against the local Docker stack at that time.
 
 ## Architecture
 
@@ -41,24 +43,30 @@ Application processes can keep running when this stack is stopped. `infra:up` an
 
 ## Directory structure
 
+Current `deploy/monitoring/` layout (later phases added the dashboard JSON files, Docker and legacy local Prometheus files, and the runtime file-SD directory):
+
 ```text
 deploy/monitoring/
 ├── docker-compose.yml
 ├── prometheus/
-│   └── prometheus.yml
+│   ├── prometheus.yml             # current local config: file_sd_configs for targets/*.json
+│   ├── prometheus.docker.yml      # split Docker application stack
+│   ├── prometheus.local-physical.yml  # legacy static local example (not current local default)
+│   └── targets/                   # runtime JSON registrations (*.json ignored by git)
 ├── grafana/
 │   ├── dashboards/
-│   │   └── .gitkeep
+│   │   ├── api-overview.json
+│   │   ├── rabbitmq-workers.json
+│   │   ├── business-operations.json
+│   │   └── system-resources.json
 │   └── provisioning/
-│       ├── dashboards/
-│       │   └── dashboards.yml
-│       └── datasources/
-│           └── datasources.yml
+│       ├── dashboards/dashboards.yml
+│       └── datasources/datasources.yml
 └── otel/
     └── config.yaml
 ```
 
-`.gitkeep` keeps the empty dashboards directory in git. No application dashboard JSON was added.
+Phase 1 initially created only `docker-compose.yml`, `prometheus/prometheus.yml`, `grafana/dashboards/.gitkeep`, the two provisioning files, `otel/config.yaml` and this report. Later work replaced the Phase 2 fixed local metrics ports with dynamic local ports, and the current local Prometheus configuration uses `file_sd_configs` over `targets/*.json`; Phase 3 added tracing instrumentation and Phase 4 replaced `.gitkeep` with the four dashboard JSON files.
 
 ## Docker image versions
 
@@ -97,11 +105,13 @@ Published ports bind to `INFRA_BIND_ADDRESS`, which defaults to `127.0.0.1`.
 
 ## Prometheus pull-based metrics collection
 
-`deploy/monitoring/prometheus/prometheus.yml` sets a 15-second scrape interval and a 15-second evaluation interval. Three jobs are configured:
+`deploy/monitoring/prometheus/prometheus.yml` sets a 15-second scrape interval and a 15-second evaluation interval. At the end of Phase 1 three jobs were configured:
 
 1. `prometheus` scrapes `localhost:9090/metrics`.
 2. `rabbitmq` scrapes `rabbitmq:15692/metrics` for aggregated broker metrics.
 3. `rabbitmq-per-object` scrapes `rabbitmq:15692/metrics/per-object` for labelled per-queue metrics.
+
+Later phases added the `orderflow-local` job using file-SD targets in the current local config; the Phase 2 report preserves the earlier static target measurements.
 
 Prometheus initiates every scrape. Targets do not push samples to Prometheus.
 
@@ -124,7 +134,7 @@ orderflow.payment.retry
 
 The DLQ depths matched the live broker: `orderflow.payment.dlq` = 33 and `orderflow.fulfillment.digital.dlq` = 9.
 
-No API or worker metrics endpoints were added.
+No API or worker metrics endpoints were added in Phase 1. Phase 2 added per-process `/metrics` listeners (dynamic file-SD ports locally, 9100 in Docker), and later phases added tracing and dashboards.
 
 ## RabbitMQ metrics integration
 
@@ -157,7 +167,7 @@ Provisioned data sources:
 | Prometheus | `prometheus` | `http://prometheus:9090` | yes |
 | Jaeger | `jaeger` | `http://jaeger:16686` | no |
 
-The dashboard provider creates the `OrderFlow` folder with UID `orderflow` and loads JSON files from the empty dashboards directory. Grafana data lives in the named volume `orderflow-grafana-data`.
+The dashboard provider creates the `OrderFlow` folder with UID `orderflow` and loads JSON files from the dashboards directory. In Phase 1 that directory was empty; Phase 4 added the four operational dashboards. Grafana data lives in the named volume `orderflow-grafana-data`.
 
 A signup attempt returned HTTP 401 with `User signup is disabled`.
 
@@ -173,7 +183,7 @@ Collector 0.167.0 logs showed both receivers listening and `Everything is ready.
 
 The Collector image is distroless, so the Docker health check runs `/otelcol validate --config=/etc/otelcol/config.yaml`. Runtime receiver checks were done from the host and from Jaeger queries.
 
-The backend was not instrumented. The verification trace was a temporary OTLP HTTP POST to `http://127.0.0.1:4318/v1/traces`.
+The backend was not instrumented in Phase 1. The verification trace was a temporary OTLP HTTP POST to `http://127.0.0.1:4318/v1/traces`. Phase 3 later added OpenTelemetry SDK instrumentation to API and worker processes.
 
 ## Jaeger trace ingestion and storage
 
@@ -273,7 +283,7 @@ After the independent monitoring restart, a third trace was accepted:
 - Span `synthetic-after-monitoring-restart`
 - Jaeger query by ID returned the span
 
-These traces prove Collector-to-Jaeger delivery. They do not mean the OrderFlow API or workers emit spans.
+These traces prove Collector-to-Jaeger delivery. They do not mean the OrderFlow API or workers emitted spans in Phase 1; application tracing was added in Phase 3.
 
 ## Configuration decisions and trade-offs
 
@@ -285,21 +295,21 @@ These traces prove Collector-to-Jaeger delivery. They do not mean the OrderFlow 
 - Jaeger storage is in-memory. That is enough for this demonstration and avoids Elasticsearch or Badger.
 - Persistent volumes were added only for Prometheus and Grafana.
 - The core Collector image was used instead of Contrib.
-- Application dashboards, Alertmanager, Loki, and extra exporters were omitted.
+- Application dashboards, Alertmanager, Loki, and extra exporters were omitted in Phase 1; dashboards were added in Phase 4.
 - Grafana 13 may download optional plugin updates into its volume on first start. That behavior comes from the Grafana image, not from OrderFlow configuration.
 
 ## Remaining limitations
 
-- The API and workers do not expose Prometheus metrics.
-- The API and workers do not emit OpenTelemetry traces.
-- Grafana has no OrderFlow application dashboards yet.
+- ~~The API and workers do not expose Prometheus metrics.~~ Superseded by Phase 2 application metrics (current local discovery uses dynamic file-SD targets; Docker uses port 9100).
+- ~~The API and workers do not emit OpenTelemetry traces.~~ Superseded by Phase 3 tracing.
+- ~~Grafana has no OrderFlow application dashboards yet.~~ Superseded by Phase 4, which provisions four dashboards.
 - Jaeger traces disappear when the Jaeger container is recreated.
 - Collector 0.167.0 warns that the batch processor is deprecated.
 - Grafana's Jaeger data source is pinned to Jaeger 2.20.x until the plugin fully supports Jaeger query API v3.
 - There is no alerting, log aggregation, or long-term metrics remote write.
 - Monitoring ports are bound to localhost by default.
 
-Application metrics and tracing instrumentation belong to later phases.
+Application metrics, tracing and dashboards were delivered in later phases; their dated measurements are in the linked Phase 2–4 reports.
 
 ## Modified and created files
 

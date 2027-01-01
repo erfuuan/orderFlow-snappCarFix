@@ -2,6 +2,8 @@
 
 This report describes Phase 4 Grafana monitoring dashboards for OrderFlow, implemented on 31 December 2026. Phase 1 monitoring infrastructure, Phase 2 `prom-client` metrics and Phase 3 OpenTelemetry tracing were already in place. This phase adds visualization only. Backend code, tables, queues, workers and metric families were not changed.
 
+> **Historical Phase 4 report (31 December 2026).** This file preserves the dashboard design, implementation and measured runtime verification from Phase 4. The local scrape/port details below (`--all` on fixed local ports 9100 and `worker-physical` on 9104 using the then-static `prometheus.yml`, with `prometheus.local-physical.yml` available) are historical. Current local OrderFlow processes bind an ephemeral metrics port when `METRICS_PORT` is unset and write file-SD target JSON under `deploy/monitoring/prometheus/targets/`; `deploy/monitoring/prometheus/prometheus.yml` uses `file_sd_configs` for job `orderflow-local` and the dashboards continue to work because queries filter by `job`/`process`/`instance` rather than fixed instance names. Docker Compose still uses `prometheus.docker.yml` with static `backend:9100` and `worker-*:9100`. Current setup is in [`../README.md`](../README.md) and [`architecture.md`](architecture.md); the historical verification results below are preserved unchanged.
+
 Every runtime status below comes from commands that were actually executed against the local `--all` process, the standalone physical worker, Prometheus, Grafana and Jaeger. The split Docker application stack was not running during this verification pass.
 
 ## Created and modified files
@@ -78,7 +80,7 @@ Color conventions and thresholds are demonstration values, not production SLOs. 
 
 All variables support multi-select and All where applicable. `$job` lists discovered OrderFlow jobs. RabbitMQ queries use only the default vhost `/`; test isolation uses namespaced queues and exchanges.
 
-Local scrape labels are `job="orderflow-local"` with `process="all"` on `:9100` and `process="physical"` on `:9104`. Docker scrape labels are `orderflow-backend` and `orderflow-workers` with per-service `process` values. The same JSON works for both because queries use `job=~"$job"` rather than hard-coded local instance names. RabbitMQ queries always use `job="rabbitmq-per-object"`.
+In the Phase 4 local verification, scrape labels were `job="orderflow-local"` with `process="all"` on `:9100` and `process="physical"` on `:9104`. In the current local file-SD configuration, the same `job="orderflow-local"` is used, while each process's JSON registration supplies `execution_mode`, `service_name`, `process`, a unique `instance` and PID metadata; the target port is whatever ephemeral port the process bound. Docker scrape labels remain `orderflow-backend` and `orderflow-workers` with per-service `process` values. The same JSON works for both because queries use `job=~"$job"` and process/instance labels rather than hard-coded local instance names. RabbitMQ queries always use `job="rabbitmq-per-object"`.
 
 ## Dashboard 01 — API Overview
 
@@ -246,9 +248,9 @@ Empty results were no-activity series, not parse errors:
 
 Zero fallbacks are used only where a missing error series would otherwise hide a real zero while request totals exist. Queries do not use blanket `or vector(0)` to conceal a down data source.
 
-## Runtime verification
+## Runtime verification (Phase 4 historical)
 
-The local stack was `--all` on ports 3000/9100 plus the standalone physical worker on 9104. Isolated verification used a newly signed-up customer and newly created products. Historical development orders were not modified. DLQs were not purged. Prometheus data was not reset.
+The Phase 4 local stack was `--all` on ports 3000/9100 plus the standalone physical worker on 9104, using the fixed-port static Prometheus config at that time. Isolated verification used a newly signed-up customer and newly created products. Historical development orders were not modified. DLQs were not purged. Prometheus data was not reset. Current local mode discovers processes through dynamic file-SD registrations instead of those fixed ports.
 
 Observed isolated outcomes:
 
@@ -273,8 +275,8 @@ Live checks after verification:
 - API liveness and readiness: 200 / `postgres`, `redis`, `rabbitmq` up
 - Frontend: 200
 - Physical metrics listener: 200
-- `:9100` exported 50 `orderflow_*` families
-- Prometheus targets: `orderflow-local` 9100 and 9104, Prometheus, RabbitMQ and RabbitMQ per-object all up
+- Phase 4 `:9100` exported 50 `orderflow_*` families
+- Phase 4 Prometheus targets: `orderflow-local` 9100 and 9104, Prometheus, RabbitMQ and RabbitMQ per-object all up
 - OpenTelemetry Collector, Jaeger, Grafana and Prometheus containers healthy
 - Jaeger services included `orderflow-all` and the worker service names
 
@@ -297,7 +299,7 @@ Some long legends truncate instance names such as `physical host.docker.internal
 
 ## Local and Docker compatibility
 
-Local verification used `prometheus.yml`. Docker compatibility is by query design and `prometheus.docker.yml` labels, not by a live split-stack scrape in this pass. Do not scrape the local and Docker Prometheus files at the same time.
+Phase 4 local verification used the then-static `prometheus.yml`. The current `prometheus.yml` keeps the same `orderflow-local` job name but discovers local processes through `file_sd_configs` over `targets/*.json`, so the dashboard queries and `$job`/`$process`/`$instance` variables remain valid when ports are ephemeral; `prometheus.local-physical.yml` is a legacy static example and is not the current local default. Docker compatibility is by query design and `prometheus.docker.yml` labels, not by a live split-stack scrape in this pass. Do not scrape the local and Docker Prometheus files at the same time.
 
 ## Remaining limitations
 

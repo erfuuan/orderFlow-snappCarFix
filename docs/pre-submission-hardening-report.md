@@ -2,6 +2,8 @@
 
 This report records the hardening work completed after the pre-submission technical audit. It is written for a Senior Backend Engineer interview: every status, code snippet, test result, and limitation below comes from the implementation and verification run on 31 December 2026.
 
+> **Historical hardening report (31 December 2026).** Later phases supersede several statements below. The P2-10 E2E isolation (`orderflow_e2e`, Redis DB `1`, isolated vhost) was the setup at that time; current `backend/vitest.config.e2e.ts` and `backend/test/e2e-env.ts` use shared PostgreSQL `orderflow`, Redis DB `0`, vhost `/`, and disable metrics/tracing by default. P3-9 and P3-10 deferred metrics/tracing and worker metrics; those were implemented in later phases (see [`application-metrics-report.md`](application-metrics-report.md), [`distributed-tracing-report.md`](distributed-tracing-report.md) and [`grafana-dashboards-report.md`](grafana-dashboards-report.md)). The live multi-process cache-stampede test and Docker OTP verification noted as remaining limitations were subsequently executed in [`final-reliability-verification.md`](final-reliability-verification.md). At the time of this report, `--all` did not include physical consumption; current `--all` starts the physical consumer too, with physical recovery gated by `PHYSICAL_RECOVERY_ENABLED`. Counts and results below remain the measurements from the hardening run; current setup is in [`../README.md`](../README.md) and [`architecture.md`](architecture.md).
+
 Scope decisions that override conflicting audit recommendations:
 
 - Shared authenticated dashboard access is intentional. Authorization, RBAC, ownership checks, and multi-tenancy were not added.
@@ -517,7 +519,7 @@ If an entitlement exists and customer, product, and order item match, recovery c
 
 ---
 
-## P2-10 Test isolation
+## P2-10 Test isolation (historical configuration)
 
 ### Finding
 
@@ -530,14 +532,14 @@ If an entitlement exists and customer, product, and order item match, recovery c
 
 - Dashboard PostgreSQL aggregation tests moved to `backend/test/dashboard-postgres.e2e-spec.ts`, which uses the E2E database.
 - Unit dashboard tests are mock-only.
-- E2E sets `REDIS_DB=1`. Development remains `REDIS_DB=0`.
+- At the time of this hardening run, E2E set `REDIS_DB=1`. Development remained `REDIS_DB=0`.
 - Tests still delete specific rate-limit keys. No `FLUSHALL` exists in the repository.
 
 ### Verification
 
 - Unit tests passed without the previous development-database dashboard block.
-- E2E global setup migrated `orderflow_e2e`.
-- After E2E, development `orders` count was 208 and `orderflow_e2e` `orders` count was 204. Redis DB 0 had 21 keys and Redis DB 1 had 15 keys. Those post-run counts show the two databases and Redis indexes were distinct. A before/after snapshot of development orders was not taken, so “development orders were unchanged” is supported by isolation configuration and distinct databases, not by a counted before/after comparison.
+- At that time, E2E global setup migrated `orderflow_e2e`.
+- After E2E, development `orders` count was 208 and `orderflow_e2e` `orders` count was 204. Redis DB 0 had 21 keys and Redis DB 1 had 15 keys. Those post-run counts show the two databases and Redis indexes were distinct in that historical run. A before/after snapshot of development orders was not taken, so “development orders were unchanged” is supported by isolation configuration and distinct databases, not by a counted before/after comparison. Current E2E configuration is shared `orderflow` / Redis DB `0` (see the historical banner above).
 
 ---
 
@@ -613,16 +615,18 @@ Verified locally after restart: `/api/v1/health`, `/health/live`, and `/health/r
 ## P3-9 Worker containers have no health probe
 
 - Status: DEFERRED
-- Reason: worker-only processes have no HTTP server. Adding worker health would be a process-architecture change. Metrics and tracing are deferred to the Monitoring and Observability phase.
+- Reason: worker-only processes have no HTTP server. Adding worker health would be a process-architecture change. Metrics and tracing were deferred to the Monitoring and Observability phase; later phases implemented per-process `/metrics` listeners (not HTTP health probes on workers) and tracing.
 
 ## P3-10 No scrapeable metrics endpoint
 
-- Status: DEFERRED
-- Reason: explicitly deferred to the Monitoring and Observability phase.
+- Status: DEFERRED (superseded by later phases)
+- Reason: explicitly deferred to the Monitoring and Observability phase; later phases added dedicated per-process `/metrics` listeners. Docker mode uses `METRICS_PORT=9100`; local mode uses ephemeral ports registered through Prometheus file-SD targets.
 
 ---
 
-## Remaining limitations
+## Remaining limitations (at the time of this hardening run)
+
+> These limitations describe the 31 December hardening state. Later verification is recorded in [`final-reliability-verification.md`](final-reliability-verification.md), and later observability phases replaced the deferred metrics/tracing items; current E2E configuration is shared `orderflow` / Redis DB `0`.
 
 - Simulated OTP codes remain in logs.
 - Redis token-version loss can make old `tv=0` tokens valid again.

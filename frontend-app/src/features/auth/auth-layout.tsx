@@ -15,8 +15,6 @@ import { useI18n } from "@/providers/i18n-provider";
 export const authInputClassName =
   "h-[52px] rounded-full border-[#E4E7EC] bg-white text-[15px] text-[#111827] shadow-none transition-[border-color,box-shadow] placeholder:text-[#6B7280] focus-visible:border-[#008C3D] focus-visible:ring-[#008C3D]/15";
 
-const WORKSHOP_SRC = "/images/auth-workshop.webp";
-
 export function AuthLayout({
   title,
   description,
@@ -52,10 +50,6 @@ export function AuthLayout({
         style={{ clipPath: "url(#auth-brand-clip)" }}
       >
         <div className="absolute inset-0 bg-[linear-gradient(180deg,#043D28_0%,#045C38_36%,#07804C_68%,#14A86A_100%)]" />
-        <div
-          className="absolute bottom-0 left-0 h-[84%] w-[56%] bg-cover bg-left-bottom bg-no-repeat"
-          style={{ backgroundImage: `url('${WORKSHOP_SRC}')` }}
-        />
         <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(3,52,34,0.42)_0%,rgba(4,78,48,0.22)_46%,rgba(10,120,74,0.12)_100%)]" />
         <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(6,92,54,0.18)_0%,rgba(4,84,50,0.38)_22%,rgba(3,70,42,0.82)_42%,rgba(3,62,38,0.96)_54%,#045338_64%)]" />
 

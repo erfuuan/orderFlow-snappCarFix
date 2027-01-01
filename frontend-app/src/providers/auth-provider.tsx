@@ -2,7 +2,8 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { getAppHydrated, getServerAppHydrated, subscribeAppHydrated } from "@/i18n/locale";
 import { apiRequest } from "@/lib/api-client";
 import {
   clearAccessToken,
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [customer, setCustomer] = useState<AuthCustomer | null>(null);
+  const hydrated = useSyncExternalStore(subscribeAppHydrated, getAppHydrated, getServerAppHydrated);
 
   const applySession = useCallback((session: AuthResponse) => {
     writeAccessToken(session.accessToken);
@@ -46,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   useEffect(() => {
+    if (!hydrated) return;
     let cancelled = false;
 
     async function resolveSession() {
@@ -73,7 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [clearSession]);
+  }, [clearSession, hydrated]);
 
   useEffect(() => {
     if (status === "loading") return;

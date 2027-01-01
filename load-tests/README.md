@@ -32,7 +32,7 @@ Load tests create real customers, products, orders, payments, inventory reservat
 
 The suite uses the shared resources:
 
-| Resource | Isolated value used |
+| Resource | Current shared value |
 | --- | --- |
 | PostgreSQL database | `orderflow` |
 | Redis logical DB | `0` |
@@ -119,7 +119,7 @@ k6 setup logs `IDEMPOTENCY_CONTEXT`, `INVENTORY_CONTEXT`, and `E2E_CONTEXT` line
 
 ## Verifying database invariants (read-only SQL)
 
-k6 cannot query PostgreSQL directly. After a run, verify invariants with read-only `SELECT` queries against the isolated database. Replace placeholders with IDs from the setup context/summary. Examples:
+k6 cannot query PostgreSQL directly. After a run, verify invariants with read-only `SELECT` queries against the shared `orderflow` database. Replace placeholders with IDs from the setup context/summary. Examples:
 
 ```sql
 -- Idempotency run: one order, one payment, one item, one ORDER_CREATED event, one PAYMENT_REQUESTED event
@@ -164,7 +164,7 @@ WHERE oe.aggregate_id IN (
 GROUP BY 1, 2 ORDER BY 1, 2;
 ```
 
-With the isolated database accessed through Docker: `docker exec orderflow-postgres psql -U "$POSTGRES_USER" -d orderflow -c "<query>"`.
+With the shared database accessed through Docker: `docker exec orderflow-postgres psql -U "$POSTGRES_USER" -d orderflow -c "<query>"`.
 
 Queue drain time can be derived from timestamps without modifying data:
 
@@ -189,7 +189,7 @@ FROM run_events;
 - Grafana: API Overview `http://localhost:3002/d/orderflow-api-overview`, RabbitMQ & Workers `http://localhost:3002/d/orderflow-rabbitmq-workers`, Business Operations `http://localhost:3002/d/orderflow-business-operations`, System Resources `http://localhost:3002/d/orderflow-system-resources`.
 - Prometheus: `http://localhost:9090`; Jaeger: `http://localhost:16686` (when tracing is enabled).
 
-In local monitoring mode Prometheus scrapes `host.docker.internal:9100` (the regular local `--all` process), not the isolated test instance on port `9110`. For an isolated run, collect application metrics directly from `http://localhost:9110/metrics` (for example with `curl`) and use SQL/DB timestamps for outbox/queue drain. The runtime Grafana dashboards show only the default RabbitMQ vhost `/`.
+In local monitoring mode Prometheus discovers OrderFlow processes through `file_sd_configs` over `deploy/monitoring/prometheus/targets/*.json`. The existing shared backend registers its metrics listener there automatically (an ephemeral port when `METRICS_PORT` is unset, or an explicit local port if set), so there is no fixed local port to scrape. The runtime Grafana dashboards show only the default RabbitMQ vhost `/`. The archived earlier isolated benchmark used a separate backend on port `3100` with `METRICS_PORT=9110`; that setup is historical and is documented only in [`docs/load-testing-report.md`](../docs/load-testing-report.md). For any manually started backend, collect metrics from its registered target or explicit `METRICS_PORT`, and use SQL/DB timestamps for outbox/queue drain.
 
 ## Known limitations
 

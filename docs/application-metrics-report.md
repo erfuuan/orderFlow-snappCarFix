@@ -1,12 +1,14 @@
 # OrderFlow application metrics report
 
-This report describes Phase 2 application metrics for OrderFlow, implemented on 31 December 2026 with `prom-client`. Phase 1 monitoring infrastructure was already running. Distributed tracing, OpenTelemetry SDK instrumentation and Grafana dashboard JSON were not added.
+> **Historical Phase 2 report (31 December 2026).** This file preserves the Phase 2 implementation, verification commands and measured results. At the end of Phase 2, distributed tracing, OpenTelemetry SDK instrumentation and Grafana dashboard JSON had not yet been added; Phases 3–4 added them (see [`distributed-tracing-report.md`](distributed-tracing-report.md) and [`grafana-dashboards-report.md`](grafana-dashboards-report.md)). The current local metrics behavior differs from the Phase 2 fixed-port design: with `METRICS_PORT` unset, current code binds an ephemeral port and atomically registers a file-SD target under `deploy/monitoring/prometheus/targets/`; `deploy/monitoring/prometheus/prometheus.yml` now uses `file_sd_configs`, and `prometheus.local-physical.yml` is a legacy static example. Docker Compose still sets `METRICS_PORT=9100`. Current setup is in [`../README.md`](../README.md) and [`architecture.md`](architecture.md); the measurements below remain historical evidence from Phase 2.
 
-Every runtime status below comes from commands that were actually executed against the local processes, the isolated Docker split deployment, and Prometheus.
+This report describes Phase 2 application metrics for OrderFlow, implemented on 31 December 2026 with `prom-client`. Phase 1 monitoring infrastructure was already running at that time.
+
+Every runtime status below comes from commands that were actually executed against the local processes, the isolated Docker split deployment used in Phase 2, and Prometheus.
 
 ## Architecture
 
-Each application process owns one Prometheus registry, default Node.js runtime metrics, custom `orderflow_*` metrics, and a dedicated `GET /metrics` listener. Prometheus pulls those endpoints. Business code never calls Prometheus.
+Each application process owns one Prometheus registry, default Node.js runtime metrics, custom `orderflow_*` metrics, and a dedicated `GET /metrics` listener. Prometheus pulls those endpoints. Business code never calls Prometheus. The fixed local port labels in the Phase 2 diagram below are historical; current local processes bind ephemeral ports and advertise themselves through file-SD target JSON.
 
 ```mermaid
 flowchart LR
@@ -103,9 +105,11 @@ Startup errors are logged. A failed bind does not crash the process. `started` p
 
 On scrape, runtime gauges for the PostgreSQL pool, Redis and RabbitMQ are refreshed from in-process state. The scrape itself does not query PostgreSQL.
 
-## Process-specific ports and networking
+## Process-specific ports and networking (Phase 2 historical)
 
-When `METRICS_PORT` is unset, the process mode selects:
+> **Superseded for local processes.** In Phase 2, when `METRICS_PORT` was unset, the process mode selected a fixed port. Current code (`metrics-server.service.ts`) binds `server.listen(0)` whenever `METRICS_PORT` is unset, then atomically writes a Prometheus file-SD target JSON with the allocated port and labels under `deploy/monitoring/prometheus/targets/`. Startup removes files whose recorded PID is dead; graceful shutdown removes its own file. `METRICS_PORT=9100` remains the Docker Compose override. The table and listener URLs below are kept as Phase 2 verification evidence.
+
+Phase 2 mode-selected ports when `METRICS_PORT` was unset:
 
 | Mode | Port |
 | --- | ---: |
@@ -121,12 +125,12 @@ Docker Compose overrides every container to `METRICS_PORT=9100` and `METRICS_HOS
 
 Local `.env` uses `METRICS_HOST=0.0.0.0` because Prometheus runs in Docker and scrapes host processes through `host.docker.internal`. The code default is `127.0.0.1`. Binding `0.0.0.0` makes `/metrics` reachable on host interfaces; it should stay on a trusted development machine or private network.
 
-Verified local listeners:
+Phase 2 verified local listeners (fixed-port behavior at that time):
 
 - `http://127.0.0.1:9100/metrics` for `--all`
 - `http://127.0.0.1:9104/metrics` for `--worker-physical`
 
-Verified Docker listeners on the Compose network: `backend:9100` and `worker-payment|digital|subscription|physical|outbox|recovery:9100`. All returned HTTP 200 and `text/plain; version=0.0.4; charset=utf-8`. Worker containers published only the image's `3000/tcp` metadata; metrics ports were not mapped to the host.
+Phase 2 verified Docker listeners on the Compose network: `backend:9100` and `worker-payment|digital|subscription|physical|outbox|recovery:9100`. All returned HTTP 200 and `text/plain; version=0.0.4; charset=utf-8`. Worker containers published only the image's `3000/tcp` metadata; metrics ports were not mapped to the host.
 
 ## Metric catalog
 
@@ -259,7 +263,9 @@ The live `--all` scrape contained 50 `orderflow_*` families and no `orderId`, `c
 
 ## Prometheus configuration
 
-Default `deploy/monitoring/prometheus/prometheus.yml` keeps the Phase 1 jobs and adds:
+> **Phase 2 configuration snapshot (superseded for local mode).** The current `deploy/monitoring/prometheus/prometheus.yml` keeps the `prometheus`, `rabbitmq` and `rabbitmq-per-object` jobs and replaces the static `orderflow-local` targets with `file_sd_configs` over `/etc/prometheus/targets/*.json` (the monitoring Compose service mounts `deploy/monitoring/prometheus/targets` read-only). Prometheus refreshes that directory every 5 seconds, so ephemeral local ports need no Prometheus restart. `prometheus.docker.yml` still statically scrapes `backend:9100` and the six worker services. `prometheus.local-physical.yml` remains a historical static overlay and is not the current local default. The `promtool` and target verification below records Phase 2 results against the static files.
+
+At the time of Phase 2, default `deploy/monitoring/prometheus/prometheus.yml` kept the Phase 1 jobs and added:
 
 ```yaml
 - job_name: orderflow-local
@@ -270,9 +276,9 @@ Default `deploy/monitoring/prometheus/prometheus.yml` keeps the Phase 1 jobs and
       labels: { process: physical }
 ```
 
-`prometheus.docker.yml` scrapes `backend:9100` and the six worker service names. Copy it over `prometheus.yml` only while the split Docker stack is running. `promtool check config` succeeded for all three files.
+`prometheus.docker.yml` scrapes `backend:9100` and the six worker service names. Copy it over `prometheus.yml` only while the split Docker stack is running. `promtool check config` succeeded for all three files at that time.
 
-Lifecycle reload is disabled in the Prometheus container, so configuration changes were applied by restarting Prometheus without deleting `orderflow-prometheus-data`.
+Configuration changes were applied by restarting Prometheus without deleting `orderflow-prometheus-data`; target changes on the current local file-SD configuration are picked up without a restart.
 
 ## Runtime verification
 
@@ -421,10 +427,10 @@ Exactly-once metrics were not attempted. No extra tables were added.
 - `increase()` needs at least two scrapes after a series appears.
 - `--backend` cannot run the periodic snapshot cron because that mode has no scheduler.
 - Local `METRICS_HOST=0.0.0.0` is required for Docker Prometheus to scrape host processes and is broader than loopback.
-- Physical local target `9104` is down when `--worker-physical` is not running.
+- The Phase 2 static physical local target on `9104` was down when `--worker-physical` was not running. Current local mode uses file-SD registrations and does not require a fixed port; a hard-killed process can leave a stale target JSON until a later process startup prunes dead PIDs.
 - Queue depth remains a RabbitMQ plugin metric, not an application metric.
-- Grafana dashboards and tracing are still later phases.
-- The demonstration frontend was not running during the final health check.
+- Grafana dashboards and tracing were later phases; the dated Phase 3/4 reports now document them.
+- The demonstration frontend was not running during the Phase 2 final health check.
 
 ## Design alternatives and trade-offs
 

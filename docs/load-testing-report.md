@@ -1,9 +1,75 @@
 # OrderFlow Load Testing Report
 
-Date: 2027-01-01 (execution window 2026-12-31 22:13–22:36 UTC / 2027-01-01 01:43–02:06 local, UTC+03:30)
-Status: **All 7 scenarios executed sequentially; all thresholds passed; database invariants verified read-only.**
+## Phase 3 current run — 2027-01-01
 
-This report contains only measured results from actual runs. Thresholds were not edited, relaxed, or skipped after execution.
+**Verdict: PASS for the final, stable run of each of the seven existing scenarios.** Two earlier normal-load attempts failed during simultaneous restarts of the shared PostgreSQL, Redis, and RabbitMQ containers; those interrupted measurements are retained below. These local results are not a production capacity estimate. The benchmark recorded later in this document is a **previous run**, not part of this Phase 3 result.
+
+### Setup and preflight
+
+- Execution window: approximately 14:08–14:36 UTC (17:38–18:06 Tehran), plus backlog drain and verification. Host: Apple M4 (`Mac16,12`), 10 logical CPUs, 24 GB RAM, macOS 27.3; k6 v2.4.0, Node v22.22.3.
+- Shared services: PostgreSQL `orderflow`, Redis DB `0`, RabbitMQ vhost `/`; existing `--all` backend process on port 3000 with its payment, digital, subscription, physical, outbox, and recovery workers. PostgreSQL, Redis, RabbitMQ, Prometheus, and Grafana passed health checks. Prometheus scraped the backend metrics endpoint; Grafana's health API reported its database healthy.
+- Before worker startup, main RabbitMQ queues held 2 ready messages and the outbox held 16 `PENDING` plus 1 `PROCESSING` event. Workers drained those before k6. Existing dead-letter messages remained in place. No queue was purged and no shared data was cleared.
+- Only the load-test process environment raised `ORDER_CREATE_RATE_LIMIT` to `10000` and `AUTH_LOGIN_RATE_LIMIT` / `AUTH_SIGNUP_RATE_LIMIT` to `500` per configured window. Rate limiting remained enabled; no HTTP 429 was observed. No tracked configuration was changed. The process was stopped and its temporary Prometheus target removed after verification.
+- Defaults were used for all scenario workloads and thresholds: smoke 1 iteration; normal 50 VUs for 1m ramp + 2m hold + 1m ramp-down; stress 10→50→100→150→200 VUs over 6m; spike 10→100 VUs over 2m; idempotency and inventory 100-way bursts; E2E 4 orders. Shared HTTP thresholds were p95 < 500 ms and p99 < 1000 ms, with unexpected error rate < 1%; scenario-specific assertions remained unchanged.
+
+### Current measured results
+
+HTTP latency columns are milliseconds. Throughput is requests per second. Outbox drain is from the last order creation to the last scoped outbox publication, measured by SQL after each run. Expected simulator declines and the idempotency conflict are excluded from *unexpected* errors by the existing scenarios.
+
+| Scenario | Requests | RPS | HTTP p50 / p95 / p99 | Unexpected errors | Order acceptance p95 | Completion p95 | Outbox drain | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Smoke | 12 | 10.11 | 4.22 / 22.28 / 29.12 | 0% | n/a | n/a | 1.72 s | PASS; 9/9 checks |
+| Normal, final stable run | 16,900 | 70.25 | 14.30 / 112.18 / 233.46 | 0% | 116 ms | n/a | 3.83 s | PASS |
+| Stress | 64,853 | 179.87 | 64.81 / 294.49 / 503.59 | 0% | 280 ms | n/a | 169.15 s | PASS |
+| Spike | 11,562 | 95.93 | 21.23 / 98.53 / 130.28 | 0% | 96 ms | n/a | 19.93 s | PASS |
+| Idempotency | 108 | 20.88 | 118.88 / 165.91 / 168.20 | 0% | n/a | n/a | 1.59 s | PASS; 1 create, 99 replays, 1 expected conflict |
+| Inventory concurrency | 206 | 12.36 | 15.85 / 219.94 / 226.97 | 0% | 224.15 ms | 1,954 ms | 15.50 s | PASS; 100 orders, 0 consistency violations |
+| End-to-end | 19 | 8.95 | 13.46 / 25.84 / 40.25 | 0% | 17.85 ms | 1,920 ms | 1.88 s | PASS; 4 orders, 0 violations |
+
+The two **interrupted** normal-load attempts did not pass their unexpected-error threshold: 202/17,501 iterations (1.15%) and 374/17,443 (2.14%). Both saw HTTP 500/503 responses as PostgreSQL, Redis, and RabbitMQ acquired simultaneous new start times (14:09:07 and 14:13:53 UTC); the backend logged Redis connection failures at the first restart. The cause of those infrastructure restarts was not established. Both attempts later settled with no duplicate payments or unresolved orders. They are not used as stable throughput results.
+
+### Resources, queues, and bottlenecks
+
+| Metric during workload | Normal final | Stress | Spike |
+| --- | ---: | ---: | ---: |
+| Peak outbox `PENDING`, Prometheus samples | 41 | 9,331 | 455 |
+| Peak PostgreSQL pool active / waiting | 10 / 45 | 10 / 191 | 6 / 0 |
+| Peak backend CPU rate, cores | 0.77 | 1.18 | 0.81 |
+| Peak backend RSS | 509 MB | 566 MB | 553 MB |
+| Peak ready messages across main RabbitMQ queues | 10 | 3 | 5 |
+| Consumer deliveries, estimated from Prometheus counter increase | ~11,208 (46.7/s) | ~23,572 (65.5/s) | ~7,933 (66.1/s) |
+| Mean outbox publication lag from histogram counter increase | ~0.26 s | ~16.83 s | ~2.21 s |
+
+Prometheus counter increases are sampled estimates, so they may be fractional before rounding. A direct stress sample found 5,005 pending events, 42.8 s oldest pending age, 10 active pool connections, and 200 waiting requests; the outbox reached roughly 9,300 pending events by k6 exit. Main queues and outbox were verified drained before each subsequent scenario. The sustained 200-VU workload saturated the 10-connection pool and outpaced outbox publishing; this is the confirmed local bottleneck. Minimal changes to consider after approval are tuning outbox publishing capacity and database pool sizing, then remeasuring. No application code was changed in this phase.
+
+During the stress window, Prometheus estimated about 605 payment reconciliations, 332 stale pending-payment recoveries, and 24 pending-fulfillment recoveries; no expired-lease increment was observed. Scoped SQL found 57 additional fulfillment request outbox events for already-requested items during stress drain (29 digital, 12 physical, 16 subscription). There were **zero duplicate fulfillment effects**. Preventing redundant pending-recovery publication is a possible small follow-up fix, subject to separate approval.
+
+### Business correctness, read-only SQL
+
+| Scenario | Orders | Terminal outcome | Open orders | Duplicate idempotency keys / payments | Unpublished scoped outbox |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Smoke | 1 | 1 completed | 0 | 0 / 0 | 0 |
+| Normal final | 5,093 | 4,226 completed; 867 payment failed | 0 | 0 / 0 | 0 |
+| Stress | 19,358 | 15,939 completed; 3,419 payment failed | 0 | 0 / 0 | 0 |
+| Spike | 3,503 | 2,870 completed; 633 payment failed | 0 | 0 / 0 | 0 |
+| Idempotency | 1 | 1 completed; exactly one payment and one order | 0 | 0 / 0 | 0 |
+| Inventory | 100 | 15 completed; 71 paid but failed for insufficient stock; 14 payment failed | 0 | 0 / 0 | 0 |
+| E2E | 4 | 3 completed; 1 payment failed | 0 | 0 / 0 | 0 |
+
+Inventory burst stock was 15: 15 confirmed reservation units, `available=0`, `reserved=0`, and no negative stock. The normal, stress, and spike physical products each started with 1,000,000 units; `available + reserved + confirmed` remained exactly 1,000,000 for each (confirmed 1,496 / 5,659 / 948 respectively). The reviewed run records had zero invalid completed-order/payment-status pairs and zero duplicate shipments, digital entitlements, or subscription activations. Payment declines, timeout reconciliation, and the inventory run's insufficient-stock failures are expected simulator/business outcomes, not HTTP test failures. At final verification, all main queues and outbox work were drained; pre-existing dead-letter messages were preserved.
+
+### Scope and limitations
+
+These measurements share one laptop, Docker Desktop, k6, and a single `--all` backend process. The split-container deployment was not benchmarked. Prometheus samples can miss brief queue or pool peaks. One broad read-only SQL aggregation was stopped during the final normal run after proving expensive; that run still met every threshold, but its latency may include this measurement interference. No capacity claim should be extrapolated to production. Application changes, threshold changes, queue purges, Redis flushes, table truncation, and volume deletion were not performed.
+
+## Previous benchmark — archived results
+
+> **Archived historical benchmark (31 December 2026–1 January 2027).** This section preserves the measured results and environment of an earlier run made before the Phase 3 shared-resource verification above. That run used dedicated resources (`orderflow_load`, Redis DB `2`, vhost `orderflow-load`, port `3100`, `METRICS_PORT=9110`) as described in sections 2, 4, 6 and 7 below. It is historical evidence, not the current test procedure: current `backend/src/config/configuration.ts` hardcodes RabbitMQ vhost `/`, so the old `RABBITMQ_VHOST=orderflow-load` setting cannot isolate a current run. Current k6 usage targets the shared `orderflow` database, Redis DB `0`, vhost `/` and API port `3000` with unique run-scoped data, and is documented in the Phase 3 current run above and [`../load-tests/README.md`](../load-tests/README.md). Numbers and failures below are preserved unchanged.
+
+Date: 2027-01-01 (execution window 2026-12-31 22:13–22:36 UTC / 2027-01-01 01:43–02:06 local, UTC+03:30)
+Status: **All 7 scenarios executed sequentially; all thresholds passed; database invariants verified read-only (archived run).**
+
+This archived report contains only measured results from actual runs. Thresholds were not edited, relaxed, or skipped after execution.
 
 ## 1. Implementation summary
 
@@ -21,11 +87,11 @@ Native k6 suite under `load-tests/` using only k6 APIs (no npm k6 dependency, no
 | `load-tests/scenarios/idempotency.js` | 100-way same-key concurrent create + replay/conflict verification |
 | `load-tests/scenarios/inventory-concurrency.js` | 100-way physical order burst against stock 15 + invariant verification |
 | `load-tests/scenarios/end-to-end.js` | DIGITAL / SUBSCRIPTION / PHYSICAL / MIXED lifecycle timing and outcomes |
-| `load-tests/README.md` | Setup, isolation, thresholds, workload, SQL checks and limitations |
+| `load-tests/README.md` | Setup, thresholds, workload, SQL checks and limitations (current README documents shared-resource usage; archived isolation is retained in this report) |
 
 Root additions: `test:load:smoke`, `test:load:normal`, `test:load:stress`, `test:load:spike`, `test:load:idempotency`, `test:load:inventory`, `test:load:e2e` scripts in `package.json`, a concise Load testing section in `README.md`, and generated-artifact ignores in `.gitignore` (`load-tests/results/`). Load tests are outside the `backend/` and `frontend-app/` Docker build contexts, so they are not copied into application images.
 
-## 2. Environment and isolation
+## 2. Environment and isolation (archived run)
 
 | Item | Measured / configured value |
 | --- | --- |
@@ -41,7 +107,7 @@ Root additions: `test:load:smoke`, `test:load:normal`, `test:load:stress`, `test
 | Other inherited `.env` settings | `POSTGRES_POOL_MAX=10`; payment simulator 80% success / 15% failure / 5% timeout; reconciliation base delay 10 s, max attempts 5; outbox cron every second, batch 100, publish concurrency 10 |
 | Safety | No seed-data calls, no `clearExistingData`, no DB reset/truncate, no volume deletion, no queue purge, no Redis flush, no credential changes, no app code changes; all data created through public APIs |
 
-Isolation rationale: dedicated database/vhost/Redis DB avoids touching the shared development data (`orderflow`, Redis `0`, vhost `/`) and avoids interfering with existing `orderflow_e2e` fixtures. Each scenario creates unique run-scoped products and customer; runs were executed sequentially with no concurrent k6 scenario and with async queues drained between capacity runs.
+Isolation rationale (archived run): a dedicated database/vhost/Redis DB avoided touching the shared development data (`orderflow`, Redis `0`, vhost `/`) and avoided interfering with the `orderflow_e2e` fixtures that existed at that time. Each scenario creates unique run-scoped products and customer; runs were executed sequentially with no concurrent k6 scenario and with async queues drained between capacity runs.
 
 ## 3. Results overview
 
@@ -204,11 +270,13 @@ Every invariant check below was executed with read-only `SELECT` queries through
 - Single-process `--all` mode: API, workers and outbox publisher share one Node process and one 10-connection Prisma pool. The split Docker deployment (`deploy/apps`) uses separate backend containers (`context: ../../backend`) and may behave differently.
 - The payment provider is the deterministic simulator (`pay_<orderId>` hashing); outcomes are not independent random draws, and no real payments were attempted.
 - k6 has no PostgreSQL client. All DB invariant checks were performed externally with read-only SQL after runs; queue/outbox drain times were derived from `outbox_events.published_at` and `/metrics`, not enforced inside k6 thresholds. Consequently, the inventory/idempotency scenarios verify invariants via HTTP inside k6 and rely on the documented SQL queries for final database proof.
-- Prometheus in local monitoring mode scrapes port `9100` (development backend), not the isolated port `9110`; isolated application metrics were collected directly with `curl http://localhost:9110/metrics`. Grafana dashboards were not repointed for this test.
+- In the archived run, Prometheus in local monitoring mode scraped port `9100` (development backend), not the isolated port `9110`; isolated application metrics were collected directly with `curl http://localhost:9110/metrics`, and Grafana dashboards were not repointed for that test. Current local Prometheus discovers processes through dynamic file-SD targets under `deploy/monitoring/prometheus/targets/`; the Phase 3 current run above used the shared backend target.
 - Stress/spike app metric snapshots were captured immediately after k6 exits, before the async backlog finished draining; final database state was verified after drain.
 - Summary JSON exports contain per-run identifiers and an ephemeral access token; they are kept outside version control and should not be committed.
 
-## 7. Reproduction commands
+## 7. Reproduction commands (archived isolated run — historical)
+
+> These commands document the archived isolated benchmark, not the current procedure. The current application configuration hardcodes RabbitMQ vhost `/`, so the `RABBITMQ_VHOST=orderflow-load` environment variable below does not isolate a current run. For the current shared-resource workflow, use the Phase 3 run above and [`../load-tests/README.md`](../load-tests/README.md).
 
 All commands are from the repository root. Export PostgreSQL/RabbitMQ credential variables from `.env` in your shell first; this report does not include secrets.
 

@@ -1,8 +1,10 @@
 # OrderFlow distributed tracing report
 
-This report describes Phase 3 distributed tracing for OrderFlow, implemented on 31 December 2026 with the OpenTelemetry SDK. Phase 1 monitoring infrastructure and Phase 2 `prom-client` metrics were already in place. Grafana dashboard JSON was not added.
+> **Historical Phase 3 report (31 December 2026).** This file preserves the Phase 3 tracing implementation, verification and measured trace evidence. At the end of Phase 3, Grafana dashboard JSON had not yet been added; Phase 4 added the four dashboards (see [`grafana-dashboards-report.md`](grafana-dashboards-report.md)). The E2E isolation described in this dated report (`orderflow_e2e`, Redis DB 1) is historical: the current `backend/vitest.config.e2e.ts` and `backend/test/e2e-env.ts` use the shared PostgreSQL `orderflow` database, Redis DB `0`, and disable metrics/tracing by default (`tracing.e2e-spec.ts` enables tracing locally with an in-memory exporter). The local Prometheus restore described near the bottom reflects Phase 3 static targets; current local mode uses dynamic ephemeral ports and file-SD targets, so fixed `host.docker.internal:9100`/`9104` targets and `prometheus.local-physical.yml` are not the current default. Current setup is in [`../README.md`](../README.md) and [`architecture.md`](architecture.md); the measurements below remain historical evidence.
 
-Every runtime status below comes from commands that were actually executed against the local processes, the isolated Docker split deployment, Jaeger, Grafana and Prometheus. Jaeger in this stack stores traces in memory. Trace IDs listed as currently visible were queried after the last Jaeger restart.
+This report describes Phase 3 distributed tracing for OrderFlow, implemented on 31 December 2026 with the OpenTelemetry SDK. Phase 1 monitoring infrastructure and Phase 2 `prom-client` metrics were already in place at that time.
+
+Every runtime status below comes from commands that were actually executed against the local processes, the isolated Docker split deployment used in Phase 3, Jaeger, Grafana and Prometheus. Jaeger in this stack stores traces in memory. Trace IDs listed as visible in this phase were queried after the last Jaeger restart.
 
 ## Architecture
 
@@ -107,7 +109,7 @@ Modified for tracing:
 - `backend/test/e2e-env.ts`, `backend/vitest.config.e2e.ts`
 - `.env.example`, local `.env`, `deploy/apps/docker-compose.yml`, `README.md`
 
-No database tables, migrations, queues or workers were added. Existing isolated E2E infrastructure still uses `orderflow_e2e`, Redis DB 1, and `TRACING_ENABLED=false` except in `tracing.e2e-spec.ts`.
+No database tables, migrations, queues or workers were added. At the time of Phase 3, existing isolated E2E infrastructure used `orderflow_e2e`, Redis DB 1, and `TRACING_ENABLED=false` except in `tracing.e2e-spec.ts`. The current E2E configuration instead targets shared PostgreSQL `orderflow` and Redis DB `0` with `METRICS_ENABLED=false` and `TRACING_ENABLED=false` by default; see the historical framing at the top and [`../README.md`](../README.md).
 
 ## Installed dependencies
 
@@ -149,7 +151,7 @@ Verified process modes in this phase:
 - Local `--all` plus standalone `--worker-physical`
 - Docker split: `--backend`, `--worker-payment`, `--worker-digital`, `--worker-subscription`, `--worker-physical`, `--worker-outbox`, `--worker-recovery`
 
-Jaeger currently shows `orderflow-all`, `orderflow-worker-physical`, `orderflow-api`, and the Docker worker service names after the split verification.
+At the end of Phase 3, Jaeger showed `orderflow-all`, `orderflow-worker-physical`, `orderflow-api`, and the Docker worker service names after the split verification.
 
 ## Resource attributes
 
@@ -408,18 +410,18 @@ Executed on 31 December 2026 after the tracing implementation:
 - Application, monitoring and infrastructure Compose files validated
 - Clean Docker backend image build with `npm ci` succeeded (`added 599 packages`)
 
-Existing isolated PostgreSQL, Redis and RabbitMQ E2E environments were preserved.
+The isolated PostgreSQL, Redis and RabbitMQ E2E environments used in Phase 3 were preserved at that time; current E2E configuration is shared (`orderflow`, Redis DB `0`, vhost `/`) as described in the banner above.
 
-## Regression and runtime status
+## Regression and runtime status (Phase 3 historical)
 
-After Docker verification the local monitoring configuration was restored:
+After Docker verification the Phase 3 local monitoring configuration was restored to its then-current static targets:
 
-- `deploy/monitoring/prometheus/prometheus.yml` again scrapes `host.docker.internal:9100` and `host.docker.internal:9104`
-- Prometheus targets: `orderflow-local` `all` and `physical` `up`, plus Prometheus and RabbitMQ
-- Custom metric families on `:9100`: 50
+- `deploy/monitoring/prometheus/prometheus.yml` at that time scraped `host.docker.internal:9100` and `host.docker.internal:9104` (current local config uses `file_sd_configs` over `deploy/monitoring/prometheus/targets/*.json`; no fixed local ports or `local-physical` overlay are required)
+- Phase 3 Prometheus targets: `orderflow-local` `all` and `physical` `up`, plus Prometheus and RabbitMQ
+- Custom metric families on `:9100` in the Phase 3 run: 50
 - Application tables: 14, plus `_prisma_migrations`
 - RabbitMQ application queues: 12
-- Local API `:3000`, physical metrics `:9104`, frontend `:3001` healthy
+- Phase 3 local API `:3000`, physical metrics `:9104`, frontend `:3001` healthy
 
 No historical DLQ messages were purged or replayed. No volumes were deleted.
 

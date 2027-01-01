@@ -45,8 +45,10 @@ Monetary values are stored as PostgreSQL `BIGINT` amounts in whole Iranian Toman
 You need Node.js 22.22.3 (see `.nvmrc`) and Docker with Docker Compose v2. The backend and frontend images use the same pinned Node.js 22.22.3 runtime.
 
 ```bash
-npm run install:all
-npm run infra:init   # creates the Docker network, volumes and a .env with generated passwords
+# Recommended reproducible install: uses the committed package-lock.json for each app
+npm ci --prefix backend
+npm ci --prefix frontend-app
+npm run infra:init   # creates the Docker network/volumes and copies .env.example to .env (fixed local demo credentials in the current template)
 npm run infra:up     # starts PostgreSQL, Redis and RabbitMQ and waits until they are healthy
 npm run prisma:deploy --prefix backend  # apply migrations to the development database
 npm run db:seed      # optional deterministic sample data
@@ -60,14 +62,15 @@ npm run dev:frontend-app # runs the dashboard on http://localhost:3001
 | `GET /api/v1/health` | Overall health with uptime |
 | `GET /api/v1/health/live` | Liveness, independent of external services |
 | `GET /api/v1/health/ready` | Readiness of PostgreSQL, Redis and RabbitMQ |
-| `POST /api/v1/seed-data` | Public generator for additional Persian automotive demo data. Existing records are kept. |
+| `POST /api/v1/seed-data` | Public asynchronous generator for additional Persian automotive demo data. Returns HTTP 202; existing records are kept. |
+| `GET /api/v1/seed-data/status` | Progress and last result of the public seed generator |
 | `POST /api/v1/auth/signup` | Create a customer account and return a JWT access token |
 | `POST /api/v1/auth/login` | Log in and return a JWT access token |
 | `POST /api/v1/auth/forgot-password` | Start simulated password reset. Always returns the same accepted message. |
 | `POST /api/v1/auth/reset-password` | Consume a simulated OTP and set a new password. |
 | `GET /api/v1/auth/me` | Current authenticated customer. Requires `Authorization: Bearer <accessToken>`. |
-| `POST/GET/PATCH /api/v1/customers` | Create, list, read and update customers. Requires a Bearer token. |
-| `POST/GET/PATCH /api/v1/products` | Create, list, read and update products |
+| `POST/GET /api/v1/customers`, `GET/PATCH /api/v1/customers/:id` | Create, list, read and update customers. Requires a Bearer token. |
+| `POST/GET /api/v1/products`, `GET/PATCH /api/v1/products/:id` | Create, list, read and update products. Requires a Bearer token. |
 | `POST/GET /api/v1/orders` | Create and list orders. Create requires `Idempotency-Key` and is rate limited per client address. |
 | `GET /api/v1/orders/:id` | Order details, payment, items, fulfillment and events |
 | `POST /api/v1/orders/:id/cancel` | Cancel an unpaid pending order. Returns HTTP 200. |
@@ -84,6 +87,7 @@ npm run dev:frontend-app # runs the dashboard on http://localhost:3001
 | `POST /api/v1/inventories/:id/restock` | Atomically increase available quantity |
 | `GET /api/v1/shipments` | Paginated shipments created by physical fulfillment |
 | `GET /api/v1/shipments/:id` | Shipment details |
+| `GET /api/v1/dashboard/overview` | Aggregated dashboard overview. Accepts `period=7d\|30d\|90d` or a custom `from`/`to` range. Requires a Bearer token. |
 | [`http://localhost:3001/login`](http://localhost:3001/login) | Customer login |
 | [`http://localhost:3001/signup`](http://localhost:3001/signup) | Customer signup |
 | [`http://localhost:3001`](http://localhost:3001) | Persian RTL demonstration dashboard. Requires login. |
@@ -122,17 +126,17 @@ All Docker Compose projects (`deploy/infra`, `deploy/apps` and `deploy/monitorin
 
 | Flag | Role |
 | --- | --- |
-| `--all` | HTTP API and every worker, including physical consumption and recovery. |
-| `--worker` | Every worker in one process without the HTTP API: payment, digital, subscription, physical, outbox and recovery. |
-| `--backend` | HTTP API only |
+| `--all` | HTTP API and every worker: payment, digital, subscription, physical, outbox and recovery. Physical consumption is included; physical recovery is still gated by `PHYSICAL_RECOVERY_ENABLED`. |
+| `--worker` | Every worker in one process without the HTTP API: payment, digital, subscription, physical, outbox and recovery. Physical recovery is still gated by `PHYSICAL_RECOVERY_ENABLED`. |
+| `--backend` | HTTP API only (also the default when no mode flag is passed) |
 | `--worker-payment` | Payment worker |
 | `--worker-digital` | Digital fulfillment worker |
 | `--worker-subscription` | Subscription worker |
 | `--worker-physical` | Physical fulfillment worker |
 | `--worker-outbox` | Outbox relay worker |
-| `--worker-recovery` | Recovery worker. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. |
+| `--worker-recovery` | Recovery worker. Recovers digital and subscription work, plus physical work only when `PHYSICAL_RECOVERY_ENABLED=true`. |
 
-A process-mode flag is required by the backend script; the root `npm run dev:backend` command defaults to API-only. Worker-only modes do not start the business HTTP API. Each process still exposes a dedicated Prometheus `/metrics` listener. Several worker flags can be combined. `--all`, `--backend` and `--worker` must be used alone, and unknown flags stop startup.
+With no process-mode flag, the backend starts API-only (equivalent to `--backend`). Worker-only modes do not start the business HTTP API. Each process still exposes a dedicated Prometheus `/metrics` listener. Several standalone worker flags can be combined. `--all`, `--backend` and `--worker` must be used alone, and unknown flags stop startup. `PHYSICAL_RECOVERY_ENABLED` defaults to `false` in code; the provided `.env.example` and local `.env` set it to `true`.
 
 ```bash
 npm run dev:backend                 # API only (default)
@@ -148,10 +152,11 @@ npm run dev:backend --worker-recovery
 ```
 
 The development commands use the native NestJS CLI TypeScript watch builder
-with standard Node.js tracing preloads. Use npm's standard argument separator
-when forwarding additional application arguments: `npm run dev:backend -- --backend`.
-With `deleteOutDir: false`, concurrent instances avoid deleting each other's
-output, but the shared build output is not guaranteed to be race-free.
+with standard Node.js tracing preloads. The root `npm run dev:backend --flag`
+form works because the app-mode parser reads npm's `npm_config_*` values;
+`npm run dev:backend -- --flag` forwards the argument explicitly. Both are
+supported. With `deleteOutDir: false`, concurrent instances avoid deleting each
+other's output, but the shared build output is not guaranteed to be race-free.
 
 ```bash
 node backend/dist/main.js --worker-payment
@@ -167,7 +172,8 @@ From the repository root:
 
 | Command | Description |
 | --- | --- |
-| `npm run install:all` | Install backend and frontend dependencies and generate the Prisma client |
+| `npm ci --prefix backend` / `npm ci --prefix frontend-app` | Recommended reproducible dependency installation from the committed lockfiles (the backend install also runs `prisma generate`) |
+| `npm run install:all` | Convenience `npm install` alias for backend and frontend; use when intentionally updating dependencies rather than for reproducible installs |
 | `npm run network:ensure` | Create the shared `orderflow-network` if it is missing (idempotent) |
 | `npm run infra:init` | Prepare network, volumes and `.env` (idempotent) |
 | `npm run infra:up` / `infra:down` / `infra:restart` / `infra:logs` / `infra:status` / `infra:ps` / `infra:config` | Manage infrastructure containers (data is kept) |
@@ -177,7 +183,7 @@ From the repository root:
 | `npm run dev:frontend-app` | Start the Next.js dashboard on port 3001 |
 | `npm run dev:all` | Start the backend and frontend together |
 | `npm run build` / `lint` / `test` / `test:e2e` | Build, lint and test the backend |
-| `npm run test:load:smoke` / `test:load:normal` / `test:load:stress` / `test:load:spike` / `test:load:idempotency` / `test:load:inventory` / `test:load:e2e` | Run native k6 load-test scenarios (requires the `k6` binary and ideally an isolated target; see [Load testing](#load-testing)) |
+| `npm run test:load:smoke` / `test:load:normal` / `test:load:stress` / `test:load:spike` / `test:load:idempotency` / `test:load:inventory` / `test:load:e2e` | Run native k6 load-test scenarios against the shared API with unique run data (requires the `k6` binary; see [Load testing](#load-testing)) |
 | `npm run prisma:deploy --prefix backend` | Apply committed migrations |
 | `npm run db:seed` | Insert deterministic sample customers, products and inventory |
 | `npm run build:frontend-app` | Production build of the dashboard |
@@ -188,12 +194,12 @@ Inside `backend/`:
 
 | Command | Description |
 | --- | --- |
-| `npm run start:dev` | NestJS TypeScript watch mode. Requires an explicit process-mode flag. |
+| `npm run start:dev` | NestJS TypeScript watch mode. Defaults to API-only when no process-mode flag is passed. |
 | `npm run start:dev:worker-<name>` | Watch mode for one worker |
 | `npm run start -- <flag>` | Run the compiled build |
 | `npm run build` / `lint` / `typecheck` | Build and static checks |
 | `npm run test` | Unit tests |
-| `npm run test:e2e` | End-to-end tests (requires running infrastructure) |
+| `npm run test:e2e` | End-to-end tests (requires running infrastructure; current config targets the shared `orderflow` database and Redis DB `0` with metrics/tracing disabled — use a disposable database if you do not want test records in development data) |
 | `npm run prisma:generate` | Generate the Prisma client |
 | `npm run prisma:migrate` / `prisma:deploy` | Create or apply migrations |
 | `npm run db:seed` | Insert idempotent development seed data |
@@ -210,7 +216,9 @@ Running the seed again does not duplicate customers or products and does not res
 
 ## Configuration
 
-All configuration lives in the root `.env` file. See [`.env.example`](.env.example) for every variable. Variables already set in the environment override the file, and the application refuses to start when required values are missing or invalid.
+All configuration lives in the root `.env` file. See [`.env.example`](.env.example) for every variable. Variables already set in the environment override the file, and the application refuses to start when required values are missing or invalid. The current `.env.example` uses fixed local demonstration credentials (`orderflow` for local services and the local Grafana account) and a fixed development JWT secret; `infra:init` only auto-generates values for entries that are blank or still set to `change-me`. Replace these values for any non-local deployment.
+
+RabbitMQ uses the default vhost `/`. `RABBITMQ_VHOST` exists in `.env.example`/validation for compatibility, but the current configuration fixes the connection vhost to `/`.
 
 | Service | Default port |
 | --- | --- |
@@ -224,7 +232,7 @@ All configuration lives in the root `.env` file. See [`.env.example`](.env.examp
 
 ## Authentication
 
-This MVP adds customer authentication only. Signup and login issue a JWT access token. Send it as `Authorization: Bearer <accessToken>`. Health endpoints, signup, login, forgot-password, reset-password, service metadata, `POST /api/v1/seed-data` and local API docs stay public. Other HTTP APIs require a valid token.
+This MVP adds customer authentication only. Signup and login issue a JWT access token. Send it as `Authorization: Bearer <accessToken>`. Health endpoints, signup, login, forgot-password, reset-password, service metadata, `POST /api/v1/seed-data`, `GET /api/v1/seed-data/status` and local API docs stay public. Other HTTP APIs require a valid token.
 
 `JWT_SECRET` must be at least 32 characters. `JWT_EXPIRES_IN` defaults to `24h` and cannot exceed `7d`. Tokens use HS256. The payload contains `sub` with the customer ID and `tv` with the Redis token version. Passwords are stored as Argon2id hashes on the existing `customers` table. Customers created by the original seed or customer APIs keep a null hash and cannot log in until a password is set by signup of a new account. Signup requires first name, last name, phone and password. Signup never attaches a password to an existing phone.
 
@@ -242,7 +250,7 @@ The dashboard stores the access token in `localStorage` under `orderflow_access_
 
 LocalStorage tokens are exposed to XSS. Authenticated customers share the same demonstration dashboard. This is not customer-level authorization and is not suitable for production customer data. Split worker deployments must include `--worker-recovery`. Fulfillment consumers ACK a delivery that finds an item already `PROCESSING`, including an expired lease, because PostgreSQL recovery owns that durable state. The recovery worker is required; without it those items would stay `PROCESSING`.
 
-The payment consumer runs only in `--worker-payment`, `--worker` and `--all`. Payment recovery runs only in `--worker-recovery`, `--worker` and `--all`. The digital consumer runs only in `--worker-digital`, `--worker` and `--all`. The subscription consumer runs only in `--worker-subscription`, `--worker` and `--all`. The physical consumer runs only in `--worker-physical`, `--worker` and `--all`. Fulfillment recovery runs only in `--worker-recovery`, `--worker` and `--all` and recovers DIGITAL and SUBSCRIPTION items. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. `--all` and `--worker` start the physical consumer and the recovery worker in the same process; `--worker` omits the HTTP API. Backend-only mode does not consume fulfillment messages. A missing process-mode flag stops startup so watch restarts cannot silently attach a new consumer. Each consumer and recovery cron is registered once in a process, even when several worker flags are combined.
+The payment consumer runs only in `--worker-payment`, `--worker` and `--all`. Payment recovery runs only in `--worker-recovery`, `--worker` and `--all`. The digital consumer runs only in `--worker-digital`, `--worker` and `--all`. The subscription consumer runs only in `--worker-subscription`, `--worker` and `--all`. The physical consumer runs only in `--worker-physical`, `--worker` and `--all`. Fulfillment recovery runs only in `--worker-recovery`, `--worker` and `--all` and recovers DIGITAL and SUBSCRIPTION items. Physical recovery stays disabled unless `PHYSICAL_RECOVERY_ENABLED=true`. `--all` and `--worker` start the physical consumer and the recovery worker in the same process; `--worker` omits the HTTP API. Backend-only mode (including the no-flag default) does not consume payment or fulfillment messages and schedules no recovery work. Each consumer and recovery cron is registered once in a process, even when several worker flags are combined.
 
 Physical recovery can be enabled on `--all`, `--worker` or on the standalone recovery worker:
 
@@ -393,25 +401,17 @@ Prometheus scrapes itself, RabbitMQ on `rabbitmq:15692`, and OrderFlow applicati
 
 Each OrderFlow process owns one Prometheus registry and a lightweight Node.js HTTP listener that serves only `GET /metrics`. Workers keep using a NestJS application context; they do not start the business API just to expose metrics. The `--all` and `--worker` processes each create a single listener. Recording failures are logged and never change order, payment or fulfillment outcomes. Prometheus is not contacted during business operations.
 
-Default local ports, used when `METRICS_PORT` is unset:
-
-| Process | Metrics URL |
-| --- | --- |
-| `--all`, `--backend` or `--worker` | [`http://127.0.0.1:9100/metrics`](http://127.0.0.1:9100/metrics) |
-| `--worker-payment` | `http://127.0.0.1:9101/metrics` |
-| `--worker-digital` | `http://127.0.0.1:9102/metrics` |
-| `--worker-subscription` | `http://127.0.0.1:9103/metrics` |
-| `--worker-physical` | [`http://127.0.0.1:9104/metrics`](http://127.0.0.1:9104/metrics) |
-| `--worker-outbox` | `http://127.0.0.1:9105/metrics` |
-| `--worker-recovery` | `http://127.0.0.1:9106/metrics` |
+When `METRICS_PORT` is unset (the default in `.env.example` and local `.env`), the listener binds an ephemeral port (`listen(0)`). After the port is allocated, the process atomically writes one Prometheus file-SD target JSON under `deploy/monitoring/prometheus/targets/` containing the target and labels such as `execution_mode`, `service_name`, `process`, `instance`, `pid` and `process_start_time`. Startup removes target files whose recorded PID is no longer alive; graceful shutdown removes the process's own file. Prometheus in local mode reloads that directory every 5 seconds, so no fixed local ports or Prometheus restart are needed. Set `METRICS_PORT` explicitly only when you need a stable local port.
 
 Local `.env` binds `METRICS_HOST=0.0.0.0` so the Prometheus container can scrape host processes through `host.docker.internal`. That listener is reachable on the machine's interfaces; keep it off untrusted networks. The in-code default remains `127.0.0.1` when the variable is omitted. Docker Compose sets `METRICS_HOST=0.0.0.0` and `METRICS_PORT=9100` in every application container. Worker metrics ports stay unpublished; Prometheus scrapes them on `orderflow-network`.
 
 ```bash
-curl -sS http://127.0.0.1:9100/metrics | head
+# Read the registered target address (or use the port logged at startup, or set METRICS_PORT explicitly)
+cat deploy/monitoring/prometheus/targets/*.json
+curl -sS http://127.0.0.1:<registered-port>/metrics | head
 ```
 
-Disable application metrics with `METRICS_ENABLED=false`. The process then skips the listener and recording. Set `METRICS_PORT` only when a process must override its default port.
+Disable application metrics with `METRICS_ENABLED=false`. The process then skips the listener and recording.
 
 Outbox database gauges are collected only by a process that runs the outbox worker (`--all`, `--worker` or `--worker-outbox`). If several outbox collectors run, aggregate with `max by (status) (orderflow_outbox_events)` so a database-wide count is not summed twice. Snapshot refresh failures set `orderflow_metrics_snapshot_success` to `0` and keep the last successful gauge values.
 
@@ -419,8 +419,8 @@ Outbox database gauges are collected only by a process that runs the outbox work
 
 Prometheus runs in Docker, so `localhost` inside that container is not the host.
 
-- Local development: set `MONITORING_MODE=local`. Prometheus uses [`deploy/monitoring/prometheus/prometheus.yml`](deploy/monitoring/prometheus/prometheus.yml), which scrapes `host.docker.internal:9100` for `--all` or `--worker`. Add [`deploy/monitoring/prometheus/prometheus.local-physical.yml`](deploy/monitoring/prometheus/prometheus.local-physical.yml) only while a standalone `--worker-physical` process is also running on `9104`.
-- Split Docker deployment: set `MONITORING_MODE=docker` (the default). Prometheus uses [`deploy/monitoring/prometheus/prometheus.docker.yml`](deploy/monitoring/prometheus/prometheus.docker.yml), which scrapes `backend:9100` and the default `worker-*:9100` Compose services, including `worker-physical`. Restart Prometheus after changing `MONITORING_MODE`. Do not scrape the local and Docker files at the same time.
+- Local development: use `MONITORING_MODE=local` (already set in `.env.example`). Prometheus uses [`deploy/monitoring/prometheus/prometheus.yml`](deploy/monitoring/prometheus/prometheus.yml), which discovers OrderFlow processes through `file_sd_configs` over `deploy/monitoring/prometheus/targets/*.json`; this covers `--all`, `--worker` and any standalone worker flags automatically. The old static `prometheus.local-physical.yml` example is not used by the current local config.
+- Split Docker deployment: set `MONITORING_MODE=docker` (the Compose fallback when unset). Prometheus uses [`deploy/monitoring/prometheus/prometheus.docker.yml`](deploy/monitoring/prometheus/prometheus.docker.yml), which scrapes `backend:9100` and the default `worker-*:9100` Compose services, including `worker-physical`. Restart Prometheus after changing `MONITORING_MODE`. Do not scrape the local and Docker files at the same time.
 
 Inspect targets at [`http://localhost:9090/targets`](http://localhost:9090/targets) or:
 
@@ -498,7 +498,7 @@ These dashboards show operational rates, errors, latency, queue depth, worker ou
 
 | Variable | Default |
 | --- | --- |
-| `MONITORING_MODE` | `docker` |
+| `MONITORING_MODE` | `docker` in Compose when unset; `.env.example` and local `.env` set `local` |
 | `PROMETHEUS_PORT` | `9090` |
 | `GRAFANA_PORT` | `3002` |
 | `GRAFANA_ADMIN_USER` | `admin` |
@@ -509,7 +509,7 @@ These dashboards show operational rates, errors, latency, queue depth, worker ou
 | `INFRA_BIND_ADDRESS` | `127.0.0.1` |
 | `METRICS_ENABLED` | `true` |
 | `METRICS_HOST` | `127.0.0.1` in code; local `.env` uses `0.0.0.0` so Docker Prometheus can scrape host processes |
-| `METRICS_PORT` | unset locally, so each process mode uses its default port; Docker Compose sets `9100` |
+| `METRICS_PORT` | unset locally, so each process binds an ephemeral port and registers it via file-SD; Docker Compose sets `9100` |
 | `METRICS_SNAPSHOT_INTERVAL_MS` | `15000` |
 | `TRACING_ENABLED` | `true` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://127.0.0.1:4318/v1/traces` locally; Docker Compose uses `http://otel-collector:4318/v1/traces` |
@@ -521,7 +521,7 @@ These dashboards show operational rates, errors, latency, queue depth, worker ou
 | `OTEL_BSP_SCHEDULE_DELAY` | `1000` milliseconds |
 | `OTEL_BSP_EXPORT_TIMEOUT` | `5000` milliseconds |
 
-See [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) for Phase 1, [`docs/application-metrics-report.md`](docs/application-metrics-report.md) for application metrics, [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) for distributed tracing, and [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) for Grafana dashboards.
+See [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) for Phase 1, [`docs/application-metrics-report.md`](docs/application-metrics-report.md) for application metrics, [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) for distributed tracing, and [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) for Grafana dashboards. Those dated reports preserve historical phase measurements; where they describe fixed local metrics ports or static local Prometheus targets, the current dynamic file-SD behavior documented in this README and [`docs/architecture.md`](docs/architecture.md) applies.
 
 ## Load testing
 
@@ -537,10 +537,10 @@ Native k6 scenarios live in [`load-tests/`](load-tests/README.md). k6 is a stand
 | `npm run test:load:inventory` | 100 concurrent physical orders against stock `15` |
 | `npm run test:load:e2e` | DIGITAL / SUBSCRIPTION / PHYSICAL / MIXED order lifecycle timings |
 
-Arguments: `BASE_URL` (default `http://localhost:3000/api/v1`), optional `PHONE`/`PASSWORD` (otherwise a unique customer is signed up in setup), `VUS`, `DURATION`, and `MAX_VUS`. Capacity and concurrency scenarios must target an **isolated** API/database/Redis DB/vhost because they create real data; never run them against the shared development database. Full isolated-instance setup, thresholds, expected business-failure classification, read-only SQL invariant checks and limitations are documented in [`load-tests/README.md`](load-tests/README.md). Measured results are in [`docs/load-testing-report.md`](docs/load-testing-report.md).
+Arguments: `BASE_URL` (default `http://localhost:3000/api/v1`), optional `PHONE`/`PASSWORD` (otherwise a unique customer is signed up in setup), `VUS`, `DURATION`, and `MAX_VUS`. The current suite targets the shared API and shared resources (PostgreSQL `orderflow`, Redis DB `0`, RabbitMQ vhost `/`) and creates uniquely named test data; it never resets, truncates or flushes shared state. Run scenarios sequentially. High-concurrency profiles need temporarily raised rate limits in the target backend process (for example `ORDER_CREATE_RATE_LIMIT=10000`), and smoke stays below the default order-create limit. Thresholds, expected business-failure classification, read-only SQL invariant checks and limitations are documented in [`load-tests/README.md`](load-tests/README.md). Measured results, including earlier interrupted attempts and the archived isolated benchmark, are in [`docs/load-testing-report.md`](docs/load-testing-report.md); the archived isolated setup is historical because the current configuration fixes the RabbitMQ vhost to `/`.
 
 ```bash
-# After starting an isolated API instance on port 3100 (see load-tests/README.md)
+# Against the running shared backend on port 3000
 BASE_URL=http://localhost:3000/api/v1 npm run test:load:smoke
 BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
 ```
@@ -570,3 +570,17 @@ BASE_URL=http://localhost:3000/api/v1 npm run test:load:normal
 ```
 
 Read the [architecture notes](docs/architecture.md) for details on process roles, payment processing, the transactional outbox, messaging, locking and graceful shutdown.
+
+## Reports and historical records
+
+[`docs/architecture.md`](docs/architecture.md) is the current technical design reference. The remaining documents are dated verification reports that preserve their measured results, failures and limitations at the time of each phase:
+
+| Document | Scope |
+| --- | --- |
+| [`docs/monitoring-infrastructure-report.md`](docs/monitoring-infrastructure-report.md) | Phase 1 monitoring stack setup (historical snapshot; later phases added application metrics, tracing and dashboards) |
+| [`docs/application-metrics-report.md`](docs/application-metrics-report.md) | Phase 2 `prom-client` metrics (historical measurements; current local discovery is dynamic file-SD) |
+| [`docs/distributed-tracing-report.md`](docs/distributed-tracing-report.md) | Phase 3 OpenTelemetry tracing (historical measurements; E2E isolation statements describe that phase) |
+| [`docs/grafana-dashboards-report.md`](docs/grafana-dashboards-report.md) | Phase 4 dashboards (historical measurements; current local targets use dynamic ports) |
+| [`docs/pre-submission-hardening-report.md`](docs/pre-submission-hardening-report.md) | Hardening audit outcomes and fixes (historical snapshot; later observability phases supersede deferred items) |
+| [`docs/final-reliability-verification.md`](docs/final-reliability-verification.md) | Phase 7 clean source verification, Phase 4 live failure/resilience and Phase 5 frontend review at the top, followed by the earlier Phase 1 baseline verification (historical) |
+| [`docs/load-testing-report.md`](docs/load-testing-report.md) | Latest Phase 3 shared-resource load run at the top, followed by the archived isolated benchmark (historical) |

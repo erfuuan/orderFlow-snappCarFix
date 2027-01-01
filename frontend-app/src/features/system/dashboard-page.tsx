@@ -134,8 +134,8 @@ function DashboardContent({
         />
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-2">
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>{t("itemsByType")}</CardTitle>
           </CardHeader>
@@ -203,8 +203,8 @@ function DashboardContent({
         </Card>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-2">
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>{t("fulfillmentStatus")}</CardTitle>
           </CardHeader>
@@ -228,7 +228,7 @@ function DashboardContent({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>{t("latestOrders")}</CardTitle>
             <Link href="/orders" className="text-sm text-primary">
