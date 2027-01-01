@@ -363,10 +363,11 @@ Failure checks covered PostgreSQL, Redis and RabbitMQ outages, duplicate deliver
 
 ## Assumptions & Limitations
 
-- Payment, shipping and SMS are simulated. No external exactly-once guarantee or automatic refunds; successful effects are retained on partial failure.
-- Shared evaluation authentication has no customer-level authorization or full RBAC. Public seed endpoints, logged OTPs and localStorage JWTs are not production-safe. Redis data loss may restore version-zero JWT validity.
-- Exhausted payment/outbox retries and DLQ replay require operator intervention. Recovery may emit redundant messages; SQL deduplicates effects. Outbox throughput and database pool contention limit capacity.
-- PostgreSQL outage returned HTTP 500 for `/auth/me` in failure testing. Cached dashboard data may lag; telemetry is best-effort.
-- Fresh databases are the supported evaluation path; older migration histories require reviewed reconciliation.
+- **Payment scope:** Payment, shipping and SMS are simulated. Wallet management, financial ledgers and automated refunds are intentionally excluded from the MVP to prioritize distributed order processing, concurrency correctness and failure recovery.
+- **Partial failure policy:** Successful fulfillment effects are retained. Eligible failed items can be retried without additional charges. No external exactly-once payment guarantee is provided.
+- **Shared evaluation:** authentication has no customer-level authorization or full RBAC. Public seed endpoints, logged OTPs and localStorage JWTs are not production-safe. Redis data loss may restore version-zero JWT validity.
+- **Exhausted** payment/outbox retries and DLQ replay require operator intervention. Recovery may emit redundant messages; SQL deduplicates effects. Outbox throughput and database pool contention limit capacity.
+- **PostgreSQL** outage returned HTTP 500 for `/auth/me` in failure testing. Cached dashboard data may lag; telemetry is best-effort.
+- **Fresh databases** are the supported evaluation path; older migration histories require reviewed reconciliation.
 
 See [architecture documentation](docs/architecture.md) for detailed design rationale, trade-offs, constraints and recovery flows.
