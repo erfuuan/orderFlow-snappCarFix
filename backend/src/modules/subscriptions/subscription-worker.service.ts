@@ -2,15 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
-import { OrderItemStatus, Prisma, ProductType } from '../../database/generated/client.js';
+import { OrderItemStatus, ProductType } from '../../database/generated/client.js';
 import { isPrismaUniqueViolation } from '../../common/prisma-errors.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
 import { readFulfillmentSettings, type FulfillmentSettings } from '../fulfillment/fulfillment.config.js';
-import {
-  FULFILLMENT_LOCK_KEY_PREFIX,
-  SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
-} from '../fulfillment/fulfillment.constants.js';
+import { SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME } from '../fulfillment/fulfillment.constants.js';
 import type { SubscriptionFulfillmentEnvelope } from '../fulfillment/fulfillment-message.js';
 import {
   FulfillmentService,
@@ -22,6 +19,8 @@ import {
   PermanentSubscriptionFulfillmentError,
   SubscriptionsService,
 } from './subscriptions.service.js';
+import { elapsedSeconds } from '../../common/time.js';
+import { isPermanentPersistenceError, ownershipLost, persistFulfillmentFailure, recordTerminalOrder, withItemLock } from '../fulfillment/fulfillment-worker-common.js';
 import { normalizeFailureReason } from '../../infrastructure/observe/metrics/metrics.constants.js';
 import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
 import {
@@ -130,7 +129,7 @@ export class SubscriptionWorkerService {
         return { action: 'ack' };
       }
 
-      return await this.withItemLock(payload.orderItemId, logBase, async () => {
+      return await withItemLock(this.redis, this.settings, this.logger, payload.orderItemId, logBase, async () => {
         const claim = await withSpan(SPAN_FULFILLMENT_CLAIM, () =>
           this.fulfillment.claimItem({
             orderId: payload.orderId,
@@ -269,9 +268,9 @@ export class SubscriptionWorkerService {
         return purchase;
       });
 
-      this.metrics?.recordFulfillmentOutcome(ProductType.SUBSCRIPTION, 'success', 'none', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordFulfillmentOutcome(ProductType.SUBSCRIPTION, 'success', 'none', elapsedSeconds(started));
       recordBusinessOutcome('success', { 'fulfillment.outcome': 'success' });
-      await this.recordTerminalOrder(claimed.orderId);
+      await recordTerminalOrder(this.prisma, this.metrics, claimed.orderId);
 
       const eventName =
         applied.activationType === 'INITIAL_ACTIVATION'
@@ -320,71 +319,12 @@ export class SubscriptionWorkerService {
         }
       }
       if (error instanceof OwnershipLostError) {
-        this.logger.warn({
-          msg: 'Subscription fulfillment ownership lost',
-          context: SubscriptionWorkerService.name,
-          workerId: this.workerId,
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          errorCode: 'OWNERSHIP_LOST',
-        });
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before finalization' };
+        return ownershipLost(this.logger, SubscriptionWorkerService.name, this.workerId, claimed, 'Subscription fulfillment ownership lost');
       }
-      if (error instanceof PermanentSubscriptionFulfillmentError || this.isPermanentPersistenceError(error)) {
+      if (error instanceof PermanentSubscriptionFulfillmentError || isPermanentPersistenceError(error)) {
         return this.persistFailure(claimed, envelope, error, started);
       }
       return this.persistRetryableFailure(claimed, envelope, error, started);
-    }
-  }
-
-  private async persistRetryableFailure(
-    claimed: ClaimedFulfillmentItem,
-    envelope: SubscriptionFulfillmentEnvelope,
-    error: unknown,
-    started: number,
-  ): Promise<SubscriptionHandleResult> {
-    const reason = sanitizeFulfillmentReason(describeError(error));
-    if (claimed.attempts >= claimed.maxAttempts) {
-      return this.persistFailure(claimed, envelope, error, started);
-    }
-    const delayMs = this.fulfillment.retryDelayMs(
-      claimed.attempts,
-      this.settings.retryBaseDelayMs,
-      this.settings.retryMaxDelayMs,
-    );
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.scheduleOwnedRetry(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          retryDelayMs: delayMs,
-          consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before retry scheduling' };
-      }
-      this.metrics?.recordFulfillmentOutcome(ProductType.SUBSCRIPTION, 'retry', 'retry', Math.max(0, (Date.now() - started) / 1000));
-      this.metrics?.recordRetryScheduled('automatic', ProductType.SUBSCRIPTION);
-      this.logger.warn({
-        msg: 'Subscription business retry scheduled',
-        context: SubscriptionWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'RETRY_PENDING',
-        errorCode: 'BUSINESS_RETRY',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
     }
   }
 
@@ -393,92 +333,29 @@ export class SubscriptionWorkerService {
     envelope: SubscriptionFulfillmentEnvelope,
     error: unknown,
     started: number,
+    permanent = true,
   ): Promise<SubscriptionHandleResult> {
-    const reason = sanitizeFulfillmentReason(error instanceof Error ? error.message : describeError(error));
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.failOwnedItem(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before failure finalization' };
-      }
-      this.metrics?.recordFulfillmentOutcome(
-        ProductType.SUBSCRIPTION,
-        'failed',
-        normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
-        Math.max(0, (Date.now() - started) / 1000),
-      );
-      if (claimed.attempts >= claimed.maxAttempts) this.metrics?.recordRetryExhausted('automatic', ProductType.SUBSCRIPTION);
-      await this.recordTerminalOrder(claimed.orderId);
-      this.logger.error({
-        msg: 'Subscription item failed',
-        context: SubscriptionWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'FAILED',
-        errorCode: error instanceof PermanentSubscriptionFulfillmentError ? error.errorCode : 'FULFILLMENT_FAILED',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
-    }
-  }
-
-  private isPermanentPersistenceError(error: unknown): boolean {
-    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
-  }
-
-  private async recordTerminalOrder(orderId: string): Promise<void> {
-    if (!this.metrics) return;
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      select: { status: true, createdAt: true },
+    const reason = sanitizeFulfillmentReason(
+      error instanceof Error ? error.message : describeError(error),
+    );
+    return persistFulfillmentFailure({
+      prisma: this.prisma, fulfillment: this.fulfillment, metrics: this.metrics, logger: this.logger,
+      settings: this.settings, claimed, envelope, error, started, permanent,
+      consumerName: SUBSCRIPTION_FULFILLMENT_CONSUMER_NAME, productType: ProductType.SUBSCRIPTION,
+      context: SubscriptionWorkerService.name, workerId: this.workerId,
+      retryMessage: 'Subscription business retry scheduled', failureMessage: 'Subscription item failed',
+      failureReason: undefined, failureMetricReason: normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
+      failureErrorCode: error instanceof PermanentSubscriptionFulfillmentError ? error.errorCode : 'FULFILLMENT_FAILED', failureLogFields: undefined,
     });
-    if (!order) return;
-    if (order.status === 'COMPLETED' || order.status === 'FAILED' || order.status === 'PARTIALLY_FAILED') {
-      this.metrics?.recordOrderTransition('PROCESSING', order.status, order.createdAt);
-    }
   }
 
-  private async withItemLock<T>(
-    orderItemId: string,
-    logBase: Record<string, unknown>,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    let release: (() => Promise<void>) | undefined;
-    try {
-      const lock = this.redis.createLock(`${FULFILLMENT_LOCK_KEY_PREFIX}${orderItemId}`, this.settings.lockTtlMs, {
-        retryAttempts: 0,
-      });
-      const handle = await lock.acquire();
-      release = async () => {
-        await lock.release(handle).catch(() => undefined);
-      };
-    } catch (error) {
-      this.logger.warn({
-        msg: 'Redis fulfillment lock fallback',
-        ...logBase,
-        errorCode: 'REDIS_FALLBACK',
-        err: describeError(error),
-      });
-    }
-
-    try {
-      return await run();
-    } finally {
-      await release?.();
-    }
+  private async persistRetryableFailure(
+    claimed: ClaimedFulfillmentItem,
+    envelope: SubscriptionFulfillmentEnvelope,
+    error: unknown,
+    started: number,
+  ): Promise<SubscriptionHandleResult> {
+    return this.persistFailure(claimed, envelope, error, started, false);
   }
+
 }

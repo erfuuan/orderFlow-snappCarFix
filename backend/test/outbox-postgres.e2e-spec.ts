@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, validateEnv } from '../src/config/env.validation.js';
+import { initTestModule, testConfigModule } from './load-app-module.js';
 import { DatabaseModule } from '../src/database/database.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { OutboxStatus } from '../src/infrastructure/outbox/enums/outbox-status.enum.js';
@@ -18,21 +16,13 @@ describe('Outbox PostgreSQL claiming (e2e)', () => {
   const createdIds: string[] = [];
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         DatabaseModule,
       ],
       providers: [OutboxService],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
     prisma = moduleRef.get(PrismaService);
     outbox = moduleRef.get(OutboxService);
   });

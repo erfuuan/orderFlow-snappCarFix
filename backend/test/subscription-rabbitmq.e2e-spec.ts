@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { connectRabbit } from './rabbitmq-connect.js';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, loadEnv, validateEnv } from '../src/config/env.validation.js';
+import { withRabbitChannel as withBroker } from './rabbitmq-connect.js';
+import { initTestModule, testConfigModule } from './load-app-module.js';
 import { RabbitmqModule } from '../src/infrastructure/rabbitmq/rabbitmq.module.js';
 import { RabbitmqProducer } from '../src/infrastructure/rabbitmq/rabbitmq.producer.js';
 import { declareOrderflowTopology } from '../src/infrastructure/rabbitmq/rabbitmq.topology.js';
@@ -19,39 +17,18 @@ describe('Subscription fulfillment RabbitMQ topology (e2e)', () => {
   let producer: RabbitmqProducer;
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         RabbitmqModule,
       ],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
     producer = moduleRef.get(RabbitmqProducer);
     await vi.waitFor(() => expect(producer.isReady()).toBe(true), { timeout: 8000 });
   });
 
   afterAll(() => moduleRef?.close());
 
-  async function withBroker<T>(
-    run: (channel: Awaited<ReturnType<Awaited<ReturnType<typeof connectRabbit>>['createChannel']>>) => Promise<T>,
-  ) {
-    const env = loadEnv();
-    const connection = await connectRabbit(env);
-    const channel = await connection.createChannel();
-    try {
-      return await run(channel);
-    } finally {
-      await channel.close().catch(() => undefined);
-      await connection.close().catch(() => undefined);
-    }
-  }
 
   it('keeps the existing subscription queue and declares retry and dead-letter queues', async () => {
     await withBroker(async (channel) => {

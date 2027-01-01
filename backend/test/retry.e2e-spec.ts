@@ -3,7 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { authedRequest, signupAccessToken } from './e2e-auth.js';
-import { loadAppModule } from './load-app-module.js';
+import { loadAppModule, runCleanup } from './load-app-module.js';
 import { DIGITAL_FULFILLMENT_CONSUMER_NAME } from '../src/modules/fulfillment/fulfillment.constants.js';
 
 describe('Manual order retry (e2e)', () => {
@@ -35,7 +35,7 @@ describe('Manual order retry (e2e)', () => {
     orderRetryTestHooks.afterOrderUpdate = undefined;
     orderRetryTestHooks.afterRetryEvent = undefined;
     orderRetryTestHooks.afterOutboxInsert = undefined;
-    while (cleanup.length > 0) await cleanup.pop()?.();
+    await runCleanup(cleanup);
   });
 
   afterAll(async () => {

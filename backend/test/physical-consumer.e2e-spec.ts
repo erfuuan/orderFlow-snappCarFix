@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { type Channel, type ChannelModel, type ConsumeMessage, type GetMessage } from 'amqplib';
-import { connectRabbit } from './rabbitmq-connect.js';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, loadEnv, validateEnv } from '../src/config/env.validation.js';
+import { type Channel, type ConsumeMessage, type GetMessage } from 'amqplib';
+import { withRabbitConnection as withBroker } from './rabbitmq-connect.js';
+import { initTestModule, testConfigModule, runCleanup } from './load-app-module.js';
 import { DatabaseModule } from '../src/database/database.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { RabbitmqModule } from '../src/infrastructure/rabbitmq/rabbitmq.module.js';
@@ -30,14 +29,9 @@ describe('Physical consumer RabbitMQ delivery (e2e)', () => {
   const cleanup: Array<() => Promise<void>> = [];
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         DatabaseModule,
         RedisModule,
         RabbitmqModule,
@@ -52,10 +46,7 @@ describe('Physical consumer RabbitMQ delivery (e2e)', () => {
         PhysicalService,
         PhysicalWorkerService,
       ],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
     prisma = moduleRef.get(PrismaService);
     producer = moduleRef.get(RabbitmqProducer);
     worker = moduleRef.get(PhysicalWorkerService);
@@ -64,24 +55,13 @@ describe('Physical consumer RabbitMQ delivery (e2e)', () => {
   });
 
   afterEach(async () => {
-    while (cleanup.length > 0) await cleanup.pop()?.();
+    await runCleanup(cleanup);
   });
 
   afterAll(async () => {
     await moduleRef?.close();
   });
 
-  async function withBroker<T>(run: (connection: ChannelModel, channel: Channel) => Promise<T>): Promise<T> {
-    const env = loadEnv();
-    const connection = await connectRabbit(env);
-    const channel = await connection.createChannel();
-    try {
-      return await run(connection, channel);
-    } finally {
-      await channel.close().catch(() => undefined);
-      await connection.close().catch(() => undefined);
-    }
-  }
 
   it('fulfills a physical item from an isolated RabbitMQ delivery and ignores redelivery after a missing ACK', { timeout: 30_000 }, async () => {
     const customer = await prisma.customer.create({ data: { firstName: 'مصرف', lastName: 'فیزیکی' } });

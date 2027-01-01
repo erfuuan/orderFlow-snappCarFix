@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { BatchLifecycle } from '../../common/batch-lifecycle.js';
+import { elapsedSeconds } from '../../common/time.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
 import { describeError } from '../../common/describe-error.js';
@@ -16,9 +18,7 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
   private readonly logger = new Logger(FulfillmentRecoveryService.name);
   private readonly settings: FulfillmentSettings;
   private readonly workerId = randomUUID();
-  private running = false;
-  private shuttingDown = false;
-  private readonly inFlight = new Set<Promise<void>>();
+  private readonly lifecycle = new BatchLifecycle();
 
   constructor(
     private readonly fulfillment: FulfillmentService,
@@ -58,37 +58,18 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
   }
 
   async recoverFulfillment(): Promise<void> {
-    if (this.shuttingDown || this.running) return;
-    this.running = true;
-    let execution!: Promise<void>;
-    execution = this.processBatch().finally(() => {
-      this.running = false;
-      this.inFlight.delete(execution);
-    });
-    this.inFlight.add(execution);
-    await execution;
+    await this.lifecycle.run(() => this.processBatch());
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.shuttingDown = true;
+    this.lifecycle.beginShutdown();
     if (this.schedulerRegistry.doesExist('cron', FULFILLMENT_RECOVERY_CRON_NAME)) {
       const job = this.schedulerRegistry.getCronJob(FULFILLMENT_RECOVERY_CRON_NAME);
       await job.stop();
       this.schedulerRegistry.deleteCronJob(FULFILLMENT_RECOVERY_CRON_NAME);
     }
 
-    const finished = Promise.allSettled(this.inFlight);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        finished,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this.settings.shutdownTimeoutMs);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await this.lifecycle.waitForShutdown(this.settings.shutdownTimeoutMs);
   }
 
   private async processBatch(): Promise<void> {
@@ -96,7 +77,7 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
     try {
       const candidates = await this.fulfillment.listRecoverableFulfillmentItems(this.settings.recoveryBatchSize);
       if (candidates.length === 0) {
-        this.metrics?.recordRecoveryRun('fulfillment', 'success', Math.max(0, (Date.now() - started) / 1000));
+        this.metrics?.recordRecoveryRun('fulfillment', 'success', elapsedSeconds(started));
         return;
       }
 
@@ -109,9 +90,9 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
         await this.recoverCandidates(candidates);
         span.setAttribute('recovery.outcome', 'completed');
       });
-      this.metrics?.recordRecoveryRun('fulfillment', 'success', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRecoveryRun('fulfillment', 'success', elapsedSeconds(started));
     } catch (error) {
-      this.metrics?.recordRecoveryRun('fulfillment', 'failure', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRecoveryRun('fulfillment', 'failure', elapsedSeconds(started));
       this.logger.error({
         msg: 'Fulfillment recovery batch failed',
         context: FulfillmentRecoveryService.name,
@@ -132,7 +113,7 @@ export class FulfillmentRecoveryService implements OnModuleInit, OnModuleDestroy
         batchSize: candidates.length,
       });
 
-      for (let index = 0; index < candidates.length && !this.shuttingDown; index += this.settings.recoveryConcurrency) {
+      for (let index = 0; index < candidates.length && !this.lifecycle.isShuttingDown; index += this.settings.recoveryConcurrency) {
         const wave = candidates.slice(index, index + this.settings.recoveryConcurrency);
         await Promise.all(
           wave.map(async (candidate) => {

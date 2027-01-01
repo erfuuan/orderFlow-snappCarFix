@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { BatchLifecycle } from '../../../common/batch-lifecycle.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
 import { describeError } from '../../../common/describe-error.js';
@@ -35,7 +36,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxPublisherService.name);
   private readonly workerId = randomUUID();
   private readonly settings: OutboxSettings;
-  private readonly inFlight = new Set<Promise<void>>();
+  private readonly lifecycle = new BatchLifecycle();
   private readonly metrics: OutboxMetrics = {
     publicationSuccess: 0,
     publicationFailure: 0,
@@ -44,8 +45,6 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
     ownershipLoss: 0,
     lastPublicationLatencyMs: null,
   };
-  private running = false;
-  private shuttingDown = false;
 
   constructor(
     private readonly outbox: OutboxService,
@@ -87,15 +86,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
   }
 
   async publishPendingEvents(): Promise<void> {
-    if (this.shuttingDown || this.running) return;
-    this.running = true;
-    let execution!: Promise<void>;
-    execution = this.processBatch().finally(() => {
-      this.running = false;
-      this.inFlight.delete(execution);
-    });
-    this.inFlight.add(execution);
-    await execution;
+    await this.lifecycle.run(() => this.processBatch());
   }
 
   getMetrics(): OutboxMetrics & { workerId: string } {
@@ -103,25 +94,14 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.shuttingDown = true;
+    this.lifecycle.beginShutdown();
     if (this.schedulerRegistry.doesExist('cron', OUTBOX_PUBLISHER_CRON_NAME)) {
       const job = this.schedulerRegistry.getCronJob(OUTBOX_PUBLISHER_CRON_NAME);
       await job.stop();
       this.schedulerRegistry.deleteCronJob(OUTBOX_PUBLISHER_CRON_NAME);
     }
 
-    const finished = Promise.allSettled(this.inFlight);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        finished,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this.settings.shutdownTimeoutMs);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await this.lifecycle.waitForShutdown(this.settings.shutdownTimeoutMs);
 
     this.logger.log({
       msg: 'Outbox publisher stopped',
@@ -160,7 +140,7 @@ export class OutboxPublisherService implements OnModuleInit, OnModuleDestroy {
       }
 
       let processed = 0;
-      while (processed < this.settings.batchSize && !this.shuttingDown && this.producer.isReady()) {
+      while (processed < this.settings.batchSize && !this.lifecycle.isShuttingDown && this.producer.isReady()) {
         const waveSize = Math.min(this.settings.publishConcurrency, this.settings.batchSize - processed);
         const claimed = await this.outbox.claimEligible(
           waveSize,

@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Channel, ConsumeMessage } from 'amqplib';
-import { describeError } from '../../common/describe-error.js';
+import { handleConsumerDelivery } from '../../infrastructure/rabbitmq/consumer-delivery.js';
 import {
   FULFILLMENT_SUBSCRIPTION_ROUTING_KEY,
   ORDERFLOW_EVENTS_EXCHANGE,
@@ -28,7 +28,6 @@ import {
 } from '../fulfillment/fulfillment-message.js';
 import { ORDERFLOW_DLX_EXCHANGE, ORDERFLOW_RETRY_EXCHANGE } from '../payments/payment.constants.js';
 import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
-import { recordMessagingDisposition } from '../../infrastructure/observe/tracing/tracing.service.js';
 import { SubscriptionWorkerService } from './subscription-worker.service.js';
 
 @Injectable()
@@ -80,178 +79,29 @@ export class SubscriptionConsumer implements OnModuleInit, OnModuleDestroy {
   }
 
   async handleDelivery(message: ConsumeMessage, channel: Channel): Promise<void> {
-    const retryCount = this.safeRetryCount(message);
-    try {
-      if (this.stopping || !this.worker.isAcceptingWork()) {
-        channel.nack(message, false, true);
-        this.metrics?.recordRabbitDisposition('subscription', 'requeue');
-        recordMessagingDisposition('requeue');
-        return;
-      }
-
-      let parsed: unknown;
-      try {
-        parsed = parseFulfillmentMessage(message.content);
-      } catch (error) {
-        await this.deadLetter(message, channel, error, retryCount);
-        return;
-      }
-
-      let envelope;
-      try {
-        envelope = validateSubscriptionFulfillmentEnvelope(parsed, {
-          messageId: message.properties.messageId,
-          correlationId: message.properties.correlationId,
-        });
-        readRetryCount(message.properties.headers, FULFILLMENT_RETRY_COUNT_HEADER);
-      } catch (error) {
-        await this.deadLetter(message, channel, error, retryCount);
-        return;
-      }
-
-      this.logger.log({
-        msg: 'Fulfillment message received',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        messageId: envelope.messageId,
-        correlationId: envelope.correlationId,
-        orderId: envelope.payload.orderId,
-        orderItemId: envelope.payload.orderItemId,
-        productType: 'SUBSCRIPTION',
-        retryCount,
-      });
-
-      const result = await this.worker.processRequested(envelope);
-      if (result.action === 'ack') {
-        channel.ack(message);
-        this.metrics?.recordRabbitDisposition('subscription', 'ack');
-        recordMessagingDisposition('ack');
-        return;
-      }
-      if (result.action === 'dlq') {
-        await this.deadLetter(message, channel, result.reason, retryCount, result.errorCode);
-        return;
-      }
-      await this.retryOrDeadLetter(message, channel, retryCount, result.reason);
-    } catch (error) {
-      this.logger.error({
-        msg: 'Subscription consumer handler failed',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        retryCount,
-        errorCode: 'HANDLER_FAILED',
-        err: describeError(error),
-      });
-      await this.retryOrDeadLetter(message, channel, retryCount, describeError(error)).catch(() => undefined);
-    }
-  }
-
-  private safeRetryCount(message: ConsumeMessage): number {
-    try {
-      return readRetryCount(message.properties.headers, FULFILLMENT_RETRY_COUNT_HEADER);
-    } catch {
-      return 0;
-    }
-  }
-
-  private async retryOrDeadLetter(
-    message: ConsumeMessage,
-    channel: Channel,
-    retryCount: number,
-    reason: string,
-  ): Promise<void> {
-    if (retryCount >= this.settings.transportMaxRetries) {
-      await this.deadLetter(message, channel, reason, retryCount, 'RETRY_EXHAUSTED');
-      return;
-    }
-    try {
-      await this.producer.publishBuffer(ORDERFLOW_RETRY_EXCHANGE, FULFILLMENT_SUBSCRIPTION_RETRY_ROUTING_KEY, message.content, {
-        persistent: true,
-        mandatory: true,
-        contentType: message.properties.contentType ?? 'application/json',
-        messageId: message.properties.messageId,
-        correlationId: message.properties.correlationId,
-        type: message.properties.type,
-        headers: {
-          ...message.properties.headers,
-          [FULFILLMENT_RETRY_COUNT_HEADER]: retryCount + 1,
-        },
-      });
-      channel.ack(message);
-      this.metrics?.recordRabbitDisposition('subscription', 'retry');
-      recordMessagingDisposition('retry');
-      this.logger.warn({
-        msg: 'Subscription transport retry scheduled',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        messageId: message.properties.messageId,
-        correlationId: message.properties.correlationId,
-        retryCount: retryCount + 1,
-        errorCode: 'RETRY_SCHEDULED',
-      });
-    } catch (error) {
-      this.logger.error({
-        msg: 'Subscription retry publication failed',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        messageId: message.properties.messageId,
-        errorCode: 'RETRY_PUBLISH_FAILED',
-        err: describeError(error),
-      });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs, 'subscription');
-    }
-  }
-
-  private async deadLetter(
-    message: ConsumeMessage,
-    channel: Channel,
-    error: unknown,
-    retryCount: number,
-    errorCode?: string,
-  ): Promise<void> {
-    const classification =
-      errorCode ?? (error instanceof PermanentFulfillmentMessageError ? error.errorCode : 'PERMANENT_FAILURE');
-    const reason = error instanceof Error ? error.message : String(error);
-    try {
-      await this.producer.publishBuffer(ORDERFLOW_DLX_EXCHANGE, FULFILLMENT_SUBSCRIPTION_DEAD_ROUTING_KEY, message.content, {
-        persistent: true,
-        mandatory: true,
-        contentType: message.properties.contentType ?? 'application/octet-stream',
-        messageId: message.properties.messageId,
-        correlationId: message.properties.correlationId,
-        type: message.properties.type,
-        headers: {
-          ...message.properties.headers,
-          [FULFILLMENT_RETRY_COUNT_HEADER]: retryCount,
-          [FULFILLMENT_FAILURE_CLASS_HEADER]: classification,
-          [FULFILLMENT_FAILURE_AT_HEADER]: new Date().toISOString(),
-          [FULFILLMENT_ORIGINAL_EXCHANGE_HEADER]: ORDERFLOW_EVENTS_EXCHANGE,
-          [FULFILLMENT_ORIGINAL_ROUTING_KEY_HEADER]: FULFILLMENT_SUBSCRIPTION_ROUTING_KEY,
-        },
-      });
-      channel.ack(message);
-      this.metrics?.recordRabbitDisposition('subscription', 'dlq');
-      recordMessagingDisposition('dlq');
-      this.logger.error({
-        msg: 'Subscription fulfillment message dead-lettered',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        messageId: message.properties.messageId,
-        correlationId: message.properties.correlationId,
-        retryCount,
-        errorCode: classification,
-        err: reason,
-      });
-    } catch (publishError) {
-      this.logger.error({
-        msg: 'Subscription dead-letter publication failed',
-        context: SubscriptionConsumer.name,
-        workerId: this.worker.workerId,
-        messageId: message.properties.messageId,
-        errorCode: 'DLQ_PUBLISH_FAILED',
-        err: describeError(publishError),
-      });
-      await this.consumerHost.requeueAfterFailedTransfer(channel, message, this.settings.transportRetryDelayMs, 'subscription');
-    }
+    await handleConsumerDelivery({
+      message, channel, host: this.consumerHost, producer: this.producer, metrics: this.metrics,
+      logger: this.logger, context: SubscriptionConsumer.name, workerId: this.worker.workerId, metricName: 'subscription',
+      stopping: this.stopping, acceptingWork: this.worker.isAcceptingWork(),
+      parse: parseFulfillmentMessage, validate: validateSubscriptionFulfillmentEnvelope, readRetryCount,
+      process: (envelope) => this.worker.processRequested(envelope),
+      receivedFields: (envelope) => ({ orderId: envelope.payload.orderId, orderItemId: envelope.payload.orderItemId, productType: 'SUBSCRIPTION' }),
+      retryHeader: FULFILLMENT_RETRY_COUNT_HEADER, retryMax: this.settings.transportMaxRetries,
+      retryDelayMs: this.settings.transportRetryDelayMs,
+      retryExchange: ORDERFLOW_RETRY_EXCHANGE, retryRoutingKey: FULFILLMENT_SUBSCRIPTION_RETRY_ROUTING_KEY,
+      deadExchange: ORDERFLOW_DLX_EXCHANGE, deadRoutingKey: FULFILLMENT_SUBSCRIPTION_DEAD_ROUTING_KEY,
+      failureClassHeader: FULFILLMENT_FAILURE_CLASS_HEADER, failureAtHeader: FULFILLMENT_FAILURE_AT_HEADER,
+      originalExchangeHeader: FULFILLMENT_ORIGINAL_EXCHANGE_HEADER,
+      originalRoutingKeyHeader: FULFILLMENT_ORIGINAL_ROUTING_KEY_HEADER,
+      originalExchange: ORDERFLOW_EVENTS_EXCHANGE, originalRoutingKey: FULFILLMENT_SUBSCRIPTION_ROUTING_KEY,
+      classify: (error) => error instanceof PermanentFulfillmentMessageError ? error.errorCode : 'PERMANENT_FAILURE',
+      messages: {
+        handlerFailed: 'Subscription consumer handler failed',
+        retryScheduled: 'Subscription transport retry scheduled',
+        retryFailed: 'Subscription retry publication failed',
+        deadLettered: 'Subscription fulfillment message dead-lettered',
+        deadFailed: 'Subscription dead-letter publication failed',
+      },
+    });
   }
 }

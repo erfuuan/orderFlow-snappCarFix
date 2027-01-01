@@ -2,14 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
-import { OrderItemStatus, Prisma, ProductType } from '../../database/generated/client.js';
+import { OrderItemStatus, ProductType } from '../../database/generated/client.js';
 import { isPrismaUniqueViolation, isTransientDatabaseConflict } from '../../common/prisma-errors.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
 import { readFulfillmentSettings, type FulfillmentSettings } from '../fulfillment/fulfillment.config.js';
 import {
   DIGITAL_FULFILLMENT_CONSUMER_NAME,
-  FULFILLMENT_LOCK_KEY_PREFIX,
 } from '../fulfillment/fulfillment.constants.js';
 import type { DigitalFulfillmentEnvelope } from '../fulfillment/fulfillment-message.js';
 import {
@@ -19,6 +18,8 @@ import {
   type ClaimedFulfillmentItem,
 } from '../fulfillment/fulfillment.service.js';
 import { DigitalService, PermanentDigitalFulfillmentError } from './digital.service.js';
+import { elapsedSeconds } from '../../common/time.js';
+import { isPermanentPersistenceError, ownershipLost, persistFulfillmentFailure, recordTerminalOrder, withItemLock } from '../fulfillment/fulfillment-worker-common.js';
 import { normalizeFailureReason } from '../../infrastructure/observe/metrics/metrics.constants.js';
 import { MetricsService } from '../../infrastructure/observe/metrics/metrics.service.js';
 import {
@@ -118,7 +119,7 @@ export class DigitalWorkerService {
         return { action: 'ack' };
       }
 
-      return await this.withItemLock(payload.orderItemId, logBase, async () => {
+      return await withItemLock(this.redis, this.settings, this.logger, payload.orderItemId, logBase, async () => {
         const claim = await withSpan(SPAN_FULFILLMENT_CLAIM, () =>
           this.fulfillment.claimItem({
             orderId: payload.orderId,
@@ -220,9 +221,9 @@ export class DigitalWorkerService {
   ): Promise<DigitalHandleResult> {
     try {
       const entitlement = await this.completeClaimedWithRetry(claimed, envelope);
-      this.metrics?.recordFulfillmentOutcome(ProductType.DIGITAL, 'success', 'none', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordFulfillmentOutcome(ProductType.DIGITAL, 'success', 'none', elapsedSeconds(started));
       recordBusinessOutcome('success', { 'fulfillment.outcome': 'success' });
-      await this.recordTerminalOrder(claimed.orderId);
+      await recordTerminalOrder(this.prisma, this.metrics, claimed.orderId);
 
       this.logger.log({
         msg: 'Digital entitlement granted',
@@ -261,71 +262,12 @@ export class DigitalWorkerService {
         return { action: 'retry', reason: 'Transient database conflict during digital fulfillment' };
       }
       if (error instanceof OwnershipLostError) {
-        this.logger.warn({
-          msg: 'Digital fulfillment ownership lost',
-          context: DigitalWorkerService.name,
-          workerId: this.workerId,
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          errorCode: 'OWNERSHIP_LOST',
-        });
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before finalization' };
+        return ownershipLost(this.logger, DigitalWorkerService.name, this.workerId, claimed, 'Digital fulfillment ownership lost');
       }
-      if (error instanceof PermanentDigitalFulfillmentError || this.isPermanentPersistenceError(error)) {
+      if (error instanceof PermanentDigitalFulfillmentError || isPermanentPersistenceError(error)) {
         return this.persistFailure(claimed, envelope, error, started);
       }
       return this.persistRetryableFailure(claimed, envelope, error, started);
-    }
-  }
-
-  private async persistRetryableFailure(
-    claimed: ClaimedFulfillmentItem,
-    envelope: DigitalFulfillmentEnvelope,
-    error: unknown,
-    started: number,
-  ): Promise<DigitalHandleResult> {
-    const reason = sanitizeFulfillmentReason(describeError(error));
-    if (claimed.attempts >= claimed.maxAttempts) {
-      return this.persistFailure(claimed, envelope, error, started);
-    }
-    const delayMs = this.fulfillment.retryDelayMs(
-      claimed.attempts,
-      this.settings.retryBaseDelayMs,
-      this.settings.retryMaxDelayMs,
-    );
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.scheduleOwnedRetry(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          retryDelayMs: delayMs,
-          consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before retry scheduling' };
-      }
-      this.metrics?.recordFulfillmentOutcome(ProductType.DIGITAL, 'retry', 'retry', Math.max(0, (Date.now() - started) / 1000));
-      this.metrics?.recordRetryScheduled('automatic', ProductType.DIGITAL);
-      this.logger.warn({
-        msg: 'Digital business retry scheduled',
-        context: DigitalWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'RETRY_PENDING',
-        errorCode: 'BUSINESS_RETRY',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
     }
   }
 
@@ -334,49 +276,29 @@ export class DigitalWorkerService {
     envelope: DigitalFulfillmentEnvelope,
     error: unknown,
     started: number,
+    permanent = true,
   ): Promise<DigitalHandleResult> {
     const reason = sanitizeFulfillmentReason(
       error instanceof Error ? error.message : describeError(error),
     );
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.failOwnedItem(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before failure finalization' };
-      }
-      this.metrics?.recordFulfillmentOutcome(
-        ProductType.DIGITAL,
-        'failed',
-        normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
-        Math.max(0, (Date.now() - started) / 1000),
-      );
-      if (claimed.attempts >= claimed.maxAttempts) this.metrics?.recordRetryExhausted('automatic', ProductType.DIGITAL);
-      await this.recordTerminalOrder(claimed.orderId);
-      this.logger.error({
-        msg: 'Digital item failed',
-        context: DigitalWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'FAILED',
-        errorCode: error instanceof PermanentDigitalFulfillmentError ? error.errorCode : 'FULFILLMENT_FAILED',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
-    }
+    return persistFulfillmentFailure({
+      prisma: this.prisma, fulfillment: this.fulfillment, metrics: this.metrics, logger: this.logger,
+      settings: this.settings, claimed, envelope, error, started, permanent,
+      consumerName: DIGITAL_FULFILLMENT_CONSUMER_NAME, productType: ProductType.DIGITAL,
+      context: DigitalWorkerService.name, workerId: this.workerId,
+      retryMessage: 'Digital business retry scheduled', failureMessage: 'Digital item failed',
+      failureReason: undefined, failureMetricReason: normalizeFailureReason(reason, claimed.attempts >= claimed.maxAttempts ? 'exhausted' : 'business_failure'),
+      failureErrorCode: error instanceof PermanentDigitalFulfillmentError ? error.errorCode : 'FULFILLMENT_FAILED', failureLogFields: undefined,
+    });
+  }
+
+  private async persistRetryableFailure(
+    claimed: ClaimedFulfillmentItem,
+    envelope: DigitalFulfillmentEnvelope,
+    error: unknown,
+    started: number,
+  ): Promise<DigitalHandleResult> {
+    return this.persistFailure(claimed, envelope, error, started, false);
   }
 
   private async completeClaimedWithRetry(
@@ -424,49 +346,4 @@ export class DigitalWorkerService {
     throw lastError;
   }
 
-  private isPermanentPersistenceError(error: unknown): boolean {
-    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
-  }
-
-  private async recordTerminalOrder(orderId: string): Promise<void> {
-    if (!this.metrics) return;
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      select: { status: true, createdAt: true },
-    });
-    if (!order) return;
-    if (order.status === 'COMPLETED' || order.status === 'FAILED' || order.status === 'PARTIALLY_FAILED') {
-      this.metrics?.recordOrderTransition('PROCESSING', order.status, order.createdAt);
-    }
-  }
-
-  private async withItemLock<T>(
-    orderItemId: string,
-    logBase: Record<string, unknown>,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    let release: (() => Promise<void>) | undefined;
-    try {
-      const lock = this.redis.createLock(`${FULFILLMENT_LOCK_KEY_PREFIX}${orderItemId}`, this.settings.lockTtlMs, {
-        retryAttempts: 0,
-      });
-      const handle = await lock.acquire();
-      release = async () => {
-        await lock.release(handle).catch(() => undefined);
-      };
-    } catch (error) {
-      this.logger.warn({
-        msg: 'Redis fulfillment lock fallback',
-        ...logBase,
-        errorCode: 'REDIS_FALLBACK',
-        err: describeError(error),
-      });
-    }
-
-    try {
-      return await run();
-    } finally {
-      await release?.();
-    }
-  }
 }

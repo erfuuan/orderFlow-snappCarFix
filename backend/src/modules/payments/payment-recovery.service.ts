@@ -1,5 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { BatchLifecycle } from '../../common/batch-lifecycle.js';
+import { elapsedSeconds } from '../../common/time.js';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { CronJob } from 'cron';
 import { describeError } from '../../common/describe-error.js';
@@ -15,9 +17,7 @@ import { setWorkerRole, withSpan } from '../../infrastructure/observe/tracing/tr
 export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PaymentRecoveryService.name);
   private readonly settings: PaymentSettings;
-  private running = false;
-  private shuttingDown = false;
-  private readonly inFlight = new Set<Promise<void>>();
+  private readonly lifecycle = new BatchLifecycle();
 
   constructor(
     private readonly payments: PaymentsService,
@@ -58,19 +58,11 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   async recoverPayments(): Promise<void> {
-    if (this.shuttingDown || this.running) return;
-    this.running = true;
-    let execution!: Promise<void>;
-    execution = this.processBatch().finally(() => {
-      this.running = false;
-      this.inFlight.delete(execution);
-    });
-    this.inFlight.add(execution);
-    await execution;
+    await this.lifecycle.run(() => this.processBatch());
   }
 
   async onModuleDestroy(): Promise<void> {
-    this.shuttingDown = true;
+    this.lifecycle.beginShutdown();
     this.worker.stopAcceptingWork();
     if (this.schedulerRegistry.doesExist('cron', PAYMENT_RECOVERY_CRON_NAME)) {
       const job = this.schedulerRegistry.getCronJob(PAYMENT_RECOVERY_CRON_NAME);
@@ -78,25 +70,14 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       this.schedulerRegistry.deleteCronJob(PAYMENT_RECOVERY_CRON_NAME);
     }
 
-    const finished = Promise.allSettled(this.inFlight);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        finished,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this.settings.shutdownTimeoutMs);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await this.lifecycle.waitForShutdown(this.settings.shutdownTimeoutMs);
   }
 
   private async processBatch(): Promise<void> {
     const started = Date.now();
     try {
       let processed = 0;
-      while (processed < this.settings.recoveryBatchSize && !this.shuttingDown) {
+      while (processed < this.settings.recoveryBatchSize && !this.lifecycle.isShuttingDown) {
         const waveSize = Math.min(this.settings.recoveryConcurrency, this.settings.recoveryBatchSize - processed);
         const claimed = await this.payments.claimRecoverable(
           waveSize,
@@ -126,7 +107,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       }
 
       const remaining = this.settings.recoveryBatchSize - processed;
-      if (remaining > 0 && !this.shuttingDown) {
+      if (remaining > 0 && !this.lifecycle.isShuttingDown) {
         const stale = await this.payments.claimStalePending(remaining, this.settings.processingLeaseMs);
         if (stale.length > 0) {
           this.logger.warn({
@@ -147,9 +128,9 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
           this.metrics?.recordRecoveryItem('payment_pending', 'recovered', stale.length);
         }
       }
-      this.metrics?.recordRecoveryRun('payment', 'success', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRecoveryRun('payment', 'success', elapsedSeconds(started));
     } catch (error) {
-      this.metrics?.recordRecoveryRun('payment', 'failure', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordRecoveryRun('payment', 'failure', elapsedSeconds(started));
       this.logger.error({
         msg: 'Payment recovery batch failed',
         context: PaymentRecoveryService.name,

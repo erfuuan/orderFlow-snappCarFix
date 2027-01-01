@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { authedRequest, signupAccessToken } from './e2e-auth.js';
-import { loadAppModule } from './load-app-module.js';
+import { loadAppModule, runCleanup } from './load-app-module.js';
 
 describe('Inventory and shipment APIs (e2e)', () => {
   const originalArgv = process.argv;
@@ -24,7 +24,7 @@ describe('Inventory and shipment APIs (e2e)', () => {
   });
 
   afterEach(async () => {
-    while (cleanup.length > 0) await cleanup.pop()?.();
+    await runCleanup(cleanup);
   });
 
   afterAll(async () => {

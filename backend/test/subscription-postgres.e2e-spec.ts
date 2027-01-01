@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, validateEnv } from '../src/config/env.validation.js';
+import { initTestModule, testConfigModule, runCleanup } from './load-app-module.js';
 import { DatabaseModule } from '../src/database/database.module.js';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { OutboxService } from '../src/infrastructure/outbox/services/outbox.service.js';
@@ -35,14 +33,9 @@ describe('Subscription fulfillment PostgreSQL processing (e2e)', () => {
   const cleanup: Array<() => Promise<void>> = [];
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         DatabaseModule,
         RedisModule,
       ],
@@ -56,10 +49,7 @@ describe('Subscription fulfillment PostgreSQL processing (e2e)', () => {
         SubscriptionsService,
         SubscriptionWorkerService,
       ],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
     prisma = moduleRef.get(PrismaService);
     fulfillment = moduleRef.get(FulfillmentService);
     worker = moduleRef.get(SubscriptionWorkerService);
@@ -68,9 +58,7 @@ describe('Subscription fulfillment PostgreSQL processing (e2e)', () => {
   });
 
   afterEach(async () => {
-    while (cleanup.length > 0) {
-      await cleanup.pop()?.();
-    }
+    await runCleanup(cleanup);
   });
 
   afterAll(async () => {

@@ -2,15 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
-import { OrderItemStatus, Prisma, ProductType } from '../../database/generated/client.js';
+import { OrderItemStatus, ProductType } from '../../database/generated/client.js';
 import { isPrismaUniqueViolation } from '../../common/prisma-errors.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
 import { readFulfillmentSettings, type FulfillmentSettings } from '../fulfillment/fulfillment.config.js';
-import {
-  FULFILLMENT_LOCK_KEY_PREFIX,
-  PHYSICAL_FULFILLMENT_CONSUMER_NAME,
-} from '../fulfillment/fulfillment.constants.js';
+import { PHYSICAL_FULFILLMENT_CONSUMER_NAME } from '../fulfillment/fulfillment.constants.js';
 import type { PhysicalFulfillmentEnvelope } from '../fulfillment/fulfillment-message.js';
 import {
   FulfillmentService,
@@ -19,6 +16,8 @@ import {
   type ClaimedFulfillmentItem,
 } from '../fulfillment/fulfillment.service.js';
 import { InsufficientInventoryError } from '../inventories/inventories.service.js';
+import { elapsedSeconds } from '../../common/time.js';
+import { isPermanentPersistenceError, ownershipLost, persistFulfillmentFailure, recordTerminalOrder, withItemLock } from '../fulfillment/fulfillment-worker-common.js';
 import { INSUFFICIENT_INVENTORY_REASON, physicalFulfillmentTestHooks } from './physical.constants.js';
 import {
   isPermanentPhysicalError,
@@ -131,7 +130,7 @@ export class PhysicalWorkerService {
         return { action: 'ack' };
       }
 
-      return await this.withItemLock(payload.orderItemId, logBase, async () => {
+      return await withItemLock(this.redis, this.settings, this.logger, payload.orderItemId, logBase, async () => {
         const claim = await withSpan(SPAN_FULFILLMENT_CLAIM, () =>
           this.fulfillment.claimItem({
             orderId: payload.orderId,
@@ -268,9 +267,9 @@ export class PhysicalWorkerService {
         return result;
       });
 
-      this.metrics?.recordFulfillmentOutcome(ProductType.PHYSICAL, 'success', 'none', Math.max(0, (Date.now() - started) / 1000));
+      this.metrics?.recordFulfillmentOutcome(ProductType.PHYSICAL, 'success', 'none', elapsedSeconds(started));
       recordBusinessOutcome('success', { 'fulfillment.outcome': 'success' });
-      await this.recordTerminalOrder(claimed.orderId);
+      await recordTerminalOrder(this.prisma, this.metrics, claimed.orderId);
       this.logger.log({
         msg: 'Physical fulfillment completed',
         context: PhysicalWorkerService.name,
@@ -298,16 +297,9 @@ export class PhysicalWorkerService {
           return { action: 'ack' };
         }
       }
+      //
       if (error instanceof OwnershipLostError) {
-        this.logger.warn({
-          msg: 'Physical fulfillment ownership lost',
-          context: PhysicalWorkerService.name,
-          workerId: this.workerId,
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          errorCode: 'OWNERSHIP_LOST',
-        });
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before finalization' };
+        return ownershipLost(this.logger, PhysicalWorkerService.name, this.workerId, claimed, 'Physical fulfillment ownership lost');
       }
       if (error instanceof InsufficientInventoryError) {
         recordBusinessOutcome('insufficient_inventory', {
@@ -326,61 +318,10 @@ export class PhysicalWorkerService {
         });
         return this.persistFailure(claimed, envelope, error, started);
       }
-      if (isPermanentPhysicalError(error) || this.isPermanentPersistenceError(error)) {
+      if (isPermanentPhysicalError(error) || isPermanentPersistenceError(error)) {
         return this.persistFailure(claimed, envelope, error, started);
       }
       return this.persistRetryableFailure(claimed, envelope, error, started);
-    }
-  }
-
-  private async persistRetryableFailure(
-    claimed: ClaimedFulfillmentItem,
-    envelope: PhysicalFulfillmentEnvelope,
-    error: unknown,
-    started: number,
-  ): Promise<PhysicalHandleResult> {
-    const reason = sanitizeFulfillmentReason(describeError(error));
-    if (claimed.attempts >= claimed.maxAttempts) {
-      return this.persistFailure(claimed, envelope, error, started);
-    }
-    const delayMs = this.fulfillment.retryDelayMs(
-      claimed.attempts,
-      this.settings.retryBaseDelayMs,
-      this.settings.retryMaxDelayMs,
-    );
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.scheduleOwnedRetry(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          retryDelayMs: delayMs,
-          consumerName: PHYSICAL_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before retry scheduling' };
-      }
-      this.metrics?.recordFulfillmentOutcome(ProductType.PHYSICAL, 'retry', 'retry', Math.max(0, (Date.now() - started) / 1000));
-      this.metrics?.recordRetryScheduled('automatic', ProductType.PHYSICAL);
-      this.logger.warn({
-        msg: 'Physical business retry scheduled',
-        context: PhysicalWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'RETRY_PENDING',
-        errorCode: 'BUSINESS_RETRY',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
     }
   }
 
@@ -389,96 +330,29 @@ export class PhysicalWorkerService {
     envelope: PhysicalFulfillmentEnvelope,
     error: unknown,
     started: number,
+    permanent = true,
   ): Promise<PhysicalHandleResult> {
-    const reason =
-      error instanceof InsufficientInventoryError
-        ? INSUFFICIENT_INVENTORY_REASON
-        : sanitizeFulfillmentReason(error instanceof Error ? error.message : describeError(error));
-    try {
-      const outcome = await this.prisma.$transaction((tx) =>
-        this.fulfillment.failOwnedItem(tx, {
-          orderId: claimed.orderId,
-          orderItemId: claimed.id,
-          processingToken: claimed.processingToken,
-          reason,
-          consumerName: PHYSICAL_FULFILLMENT_CONSUMER_NAME,
-          messageId: envelope.messageId,
-          correlationId: envelope.correlationId,
-        }),
-      );
-      if (outcome !== 'finalized') {
-        return { action: 'retry', reason: 'Fulfillment ownership was lost before failure finalization' };
-      }
-      this.metrics?.recordFulfillmentOutcome(
-        ProductType.PHYSICAL,
-        'failed',
-        error instanceof InsufficientInventoryError ? 'insufficient_inventory' : normalizeFailureReason(reason),
-        Math.max(0, (Date.now() - started) / 1000),
-      );
-      if (claimed.attempts >= claimed.maxAttempts) this.metrics?.recordRetryExhausted('automatic', ProductType.PHYSICAL);
-      await this.recordTerminalOrder(claimed.orderId);
-      this.logger.error({
-        msg: 'Physical fulfillment failed',
-        context: PhysicalWorkerService.name,
-        workerId: this.workerId,
-        messageId: envelope.messageId,
-        orderId: claimed.orderId,
-        orderItemId: claimed.id,
-        productId: claimed.productId,
-        attempts: claimed.attempts,
-        durationMs: Date.now() - started,
-        itemStatus: 'FAILED',
-        errorCode: error instanceof InsufficientInventoryError ? INSUFFICIENT_INVENTORY_REASON : 'FULFILLMENT_FAILED',
-      });
-      return { action: 'ack' };
-    } catch (persistError) {
-      return { action: 'retry', reason: sanitizeFulfillmentReason(describeError(persistError)) };
-    }
-  }
-
-  private isPermanentPersistenceError(error: unknown): boolean {
-    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
-  }
-
-  private async recordTerminalOrder(orderId: string): Promise<void> {
-    if (!this.metrics) return;
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      select: { status: true, createdAt: true },
+    const reason = error instanceof InsufficientInventoryError
+      ? INSUFFICIENT_INVENTORY_REASON
+      : sanitizeFulfillmentReason(error instanceof Error ? error.message : describeError(error));
+    return persistFulfillmentFailure({
+      prisma: this.prisma, fulfillment: this.fulfillment, metrics: this.metrics, logger: this.logger,
+      settings: this.settings, claimed, envelope, error, started, permanent,
+      consumerName: PHYSICAL_FULFILLMENT_CONSUMER_NAME, productType: ProductType.PHYSICAL,
+      context: PhysicalWorkerService.name, workerId: this.workerId,
+      retryMessage: 'Physical business retry scheduled', failureMessage: 'Physical fulfillment failed',
+      failureReason: error instanceof InsufficientInventoryError ? INSUFFICIENT_INVENTORY_REASON : undefined, failureMetricReason: error instanceof InsufficientInventoryError ? 'insufficient_inventory' : normalizeFailureReason(reason),
+      failureErrorCode: error instanceof InsufficientInventoryError ? INSUFFICIENT_INVENTORY_REASON : 'FULFILLMENT_FAILED', failureLogFields: { productId: claimed.productId },
     });
-    if (!order) return;
-    if (order.status === 'COMPLETED' || order.status === 'FAILED' || order.status === 'PARTIALLY_FAILED') {
-      this.metrics?.recordOrderTransition('PROCESSING', order.status, order.createdAt);
-    }
   }
 
-  private async withItemLock<T>(
-    orderItemId: string,
-    logBase: Record<string, unknown>,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    let release: (() => Promise<void>) | undefined;
-    try {
-      const lock = this.redis.createLock(`${FULFILLMENT_LOCK_KEY_PREFIX}${orderItemId}`, this.settings.lockTtlMs, {
-        retryAttempts: 0,
-      });
-      const handle = await lock.acquire();
-      release = async () => {
-        await lock.release(handle).catch(() => undefined);
-      };
-    } catch (error) {
-      this.logger.warn({
-        msg: 'Redis fulfillment lock fallback',
-        ...logBase,
-        errorCode: 'REDIS_FALLBACK',
-        err: describeError(error),
-      });
-    }
-
-    try {
-      return await run();
-    } finally {
-      await release?.();
-    }
+  private async persistRetryableFailure(
+    claimed: ClaimedFulfillmentItem,
+    envelope: PhysicalFulfillmentEnvelope,
+    error: unknown,
+    started: number,
+  ): Promise<PhysicalHandleResult> {
+    return this.persistFailure(claimed, envelope, error, started, false);
   }
+
 }

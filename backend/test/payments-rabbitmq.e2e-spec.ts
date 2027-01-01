@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { connectRabbit } from './rabbitmq-connect.js';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, loadEnv, validateEnv } from '../src/config/env.validation.js';
+import { withRabbitChannel as withBroker, connectRabbit, waitForMessage } from './rabbitmq-connect.js';
+import { initTestModule, testConfigModule } from './load-app-module.js';
+import { loadEnv } from '../src/config/env.validation.js';
 import {
   FULFILLMENT_DIGITAL_ROUTING_KEY,
   ORDERFLOW_EVENTS_EXCHANGE,
@@ -22,37 +21,18 @@ describe('Payment RabbitMQ topology (e2e)', () => {
   let producer: RabbitmqProducer;
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         RabbitmqModule,
       ],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
     producer = moduleRef.get(RabbitmqProducer);
     await vi.waitFor(() => expect(producer.isReady()).toBe(true), { timeout: 8000 });
   });
 
   afterAll(() => moduleRef?.close());
 
-  async function withBroker<T>(run: (channel: Awaited<ReturnType<Awaited<ReturnType<typeof connectRabbit>>['createChannel']>>) => Promise<T>) {
-    const env = loadEnv();
-    const connection = await connectRabbit(env);
-    const channel = await connection.createChannel();
-    try {
-      return await run(channel);
-    } finally {
-      await channel.close().catch(() => undefined);
-      await connection.close().catch(() => undefined);
-    }
-  }
 
   it('keeps the existing payment queue and declares retry, DLQ and fulfillment queues', async () => {
     await withBroker(async (channel) => {
@@ -88,16 +68,7 @@ describe('Payment RabbitMQ topology (e2e)', () => {
         },
         { messageId, correlationId: orderId, type: 'DIGITAL_FULFILLMENT_REQUESTED' },
       );
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const message = await channel.get(isolated.queue, { noAck: true });
-        if (!message) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          continue;
-        }
-        if (message.properties.messageId === messageId) return message;
-      }
-      throw new Error('Timed out waiting for the fulfillment message');
+      return waitForMessage(channel, isolated.queue, messageId);
     });
     expect(received.properties.correlationId).toBe(orderId);
   });

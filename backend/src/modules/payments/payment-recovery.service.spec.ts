@@ -94,4 +94,27 @@ describe('PaymentRecoveryService', () => {
     await recovery.recoverPayments();
     expect(payments.claimRecoverable).not.toHaveBeenCalled();
   });
+
+  it('waits for an active batch during shutdown', async () => {
+    let release!: () => void;
+    payments.claimRecoverable.mockReturnValue(new Promise((resolve) => { release = () => resolve([]); }));
+    const batch = recovery.recoverPayments();
+    let stopped = false;
+    const shutdown = recovery.onModuleDestroy().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    expect(worker.stopAcceptingWork).toHaveBeenCalledOnce();
+    release();
+    await Promise.all([batch, shutdown]);
+    expect(stopped).toBe(true);
+  });
+
+  it('honors the shutdown timeout for a stalled batch', async () => {
+    payments.claimRecoverable.mockReturnValue(new Promise(() => undefined));
+    void recovery.recoverPayments();
+    const started = Date.now();
+    await recovery.onModuleDestroy();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(payments.claimStalePending).not.toHaveBeenCalled();
+  });
 });

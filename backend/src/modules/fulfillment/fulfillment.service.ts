@@ -897,10 +897,6 @@ export class FulfillmentService {
     });
   }
 
-  async listRecoverableDigitalItems(limit: number) {
-    return this.listRecoverableFulfillmentItems(limit);
-  }
-
   async recoverExpiredDigitalItem(orderId: string, orderItemId: string, correlationId: string) {
     return this.recoverExpiredFulfillmentItem(orderId, orderItemId, correlationId);
   }

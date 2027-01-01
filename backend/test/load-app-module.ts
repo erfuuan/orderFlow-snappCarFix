@@ -1,4 +1,26 @@
 import type { TestingModuleBuilder } from '@nestjs/testing';
+import { ConfigModule } from '@nestjs/config';
+import configuration from '../src/config/configuration.js';
+import { ENV_FILE, validateEnv } from '../src/config/env.validation.js';
+
+export function testConfigModule() {
+  return ConfigModule.forRoot({
+    isGlobal: true,
+    envFilePath: [ENV_FILE, '.env', '../.env'],
+    load: [configuration],
+    validate: validateEnv,
+  });
+}
+
+export async function initTestModule(builder: TestingModuleBuilder) {
+  const moduleRef = await builder.setLogger({ log() {}, error() {}, warn() {} }).compile();
+  await moduleRef.init();
+  return moduleRef;
+}
+
+export async function runCleanup(cleanup: Array<() => Promise<void>>): Promise<void> {
+  while (cleanup.length > 0) await cleanup.pop()?.();
+}
 
 /** Reloads the Nest module graph after CLI flags are set. Static imports evaluate process mode too early. */
 export async function loadAppModule(flag: string) {

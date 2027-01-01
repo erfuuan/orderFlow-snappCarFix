@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { ConfigModule } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test, type TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { authedRequest, signupAccessToken } from './e2e-auth.js';
-import { loadAppModule } from './load-app-module.js';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, validateEnv } from '../src/config/env.validation.js';
+import { initTestModule, loadAppModule, runCleanup, testConfigModule } from './load-app-module.js';
 
 describe('Order cancellation (e2e)', () => {
   const originalArgv = process.argv;
@@ -42,22 +39,14 @@ describe('Order cancellation (e2e)', () => {
     const { PaymentWorkerService } = await import('../src/modules/payments/payment-worker.service.js');
     const { PaymentsService } = await import('../src/modules/payments/payments.service.js');
 
-    paymentModule = await Test.createTestingModule({
+    paymentModule = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         DatabaseModule,
         RedisModule,
       ],
       providers: [OutboxService, OrderEventsService, PaymentsService, PaymentProviderService, PaymentWorkerService],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await paymentModule.init();
+    }));
     payments = paymentModule.get(PaymentsService);
     worker = paymentModule.get(PaymentWorkerService);
   }, 40_000);
@@ -68,7 +57,7 @@ describe('Order cancellation (e2e)', () => {
     orderCancelTestHooks.afterItemLock = undefined;
     orderCancelTestHooks.afterStatusUpdate = undefined;
     orderCancelTestHooks.afterCancelEvent = undefined;
-    while (cleanup.length > 0) await cleanup.pop()?.();
+    await runCleanup(cleanup);
   });
 
   afterAll(async () => {

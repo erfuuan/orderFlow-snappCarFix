@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { describeError } from '../../common/describe-error.js';
+import { elapsedSeconds } from '../../common/time.js';
 import { PaymentStatus } from '../../database/generated/client.js';
 import { RedisService } from '../../infrastructure/redis/redis.service.js';
 import { calculateRetryDelayMs } from '../../infrastructure/outbox/outbox.retry.js';
@@ -321,7 +322,7 @@ export class PaymentWorkerService {
       durationMs: Date.now() - started,
     };
 
-    const durationSeconds = Math.max(0, (Date.now() - started) / 1000);
+    const durationSeconds = elapsedSeconds(started);
     return withSpan(SPAN_PAYMENT_FINALIZE, async (span) => {
       span.setAttributes({
         'order.id': claimed.orderId,

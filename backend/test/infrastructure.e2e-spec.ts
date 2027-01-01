@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import configuration from '../src/config/configuration.js';
-import { ENV_FILE, validateEnv } from '../src/config/env.validation.js';
+import { initTestModule, testConfigModule } from './load-app-module.js';
 import { RabbitmqConsumerHost } from '../src/infrastructure/rabbitmq/rabbitmq.consumer-host.js';
 import { RabbitmqModule } from '../src/infrastructure/rabbitmq/rabbitmq.module.js';
 import { RabbitmqProducer } from '../src/infrastructure/rabbitmq/rabbitmq.producer.js';
@@ -35,22 +33,14 @@ describe('Infrastructure (e2e)', () => {
   let moduleRef: TestingModule;
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await initTestModule(Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          envFilePath: [ENV_FILE, '.env', '../.env'],
-          load: [configuration],
-          validate: validateEnv,
-        }),
+        testConfigModule(),
         RedisModule,
         RabbitmqModule,
       ],
       providers: [TestConsumer],
-    })
-      .setLogger({ log() {}, error() {}, warn() {} })
-      .compile();
-    await moduleRef.init();
+    }));
   });
 
   afterAll(() => moduleRef?.close());
