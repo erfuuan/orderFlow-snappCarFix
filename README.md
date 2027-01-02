@@ -82,7 +82,7 @@ npm run app:up
 
 The default deployment runs the API, unified worker and frontend containers on `orderflow-network`. Independent worker definitions are available in `deploy/apps/docker-compose.yml`. Do not enable both layouts simultaneously.
 
-Both application startup commands start or update the monitoring stack. `npm run monitoring:up` keeps the mode already active in Prometheus, and `npm run monitoring:restart` restarts it with the same mode. No `.env` edit is needed when switching between local and Docker execution.
+Both application startup commands select the corresponding monitoring mode. If monitoring is running, its mode is updated; if it is stopped, it stays stopped. Start monitoring separately with `npm run monitoring:up`. That command and `npm run monitoring:restart` retain the selected mode. `npm run monitoring:down` stops the containers while retaining their configuration and named volumes. No `.env` edit is needed when switching between local and Docker execution.
 
 Manage application containers with `npm run app:status` to view their status, `npm run app:logs` to follow logs from the last 100 lines, and `npm run app:restart` to restart them.
 
