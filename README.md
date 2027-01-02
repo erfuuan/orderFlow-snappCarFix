@@ -222,7 +222,7 @@ sequenceDiagram
   Q->>P: payment.requested
   P->>D: Claim payment token/lease
   P->>P: Simulate charge or reconcile timeout
-  P->>D: Finalize once; create fulfillment outbox rows
+  P->>D: Finalize once, create fulfillment outbox rows
   P-->>Q: ACK after durable outcome
 ```
 
