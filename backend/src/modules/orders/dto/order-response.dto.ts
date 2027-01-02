@@ -89,7 +89,7 @@ export class OrderCustomerDto {
   @ApiProperty()
   lastName!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   phone!: string | null;
 
   @ApiProperty()
@@ -121,13 +121,13 @@ export class OrderPaymentDto {
   @ApiProperty({ example: 0 })
   reconciliationAttempts!: number;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   paidAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   nextRetryAt!: string | null;
 
   @ApiProperty()
@@ -167,10 +167,10 @@ export class OrderInventoryReservationDto {
   @ApiProperty()
   reservedAt!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   confirmedAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   releasedAt!: string | null;
 }
 
@@ -178,19 +178,19 @@ export class OrderShipmentDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   trackingCode!: string | null;
 
   @ApiProperty({ enum: ShipmentStatus })
   status!: ShipmentStatus;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   shippedAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   deliveredAt!: string | null;
 
   @ApiProperty()
@@ -207,7 +207,7 @@ export class OrderDigitalEntitlementDto {
   @ApiProperty()
   grantedAt!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   revokedAt!: string | null;
 }
 
@@ -221,7 +221,7 @@ export class OrderSubscriptionActivationDto {
   @ApiProperty()
   durationDays!: number;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   previousExpiresAt!: string | null;
 
   @ApiProperty()
@@ -253,7 +253,7 @@ export class OrderItemDetailDto {
   @ApiProperty({ example: '450000' })
   totalAmount!: string;
 
-  @ApiPropertyOptional({ nullable: true, description: 'Purchased subscription duration snapshot' })
+  @ApiPropertyOptional({ type: Number,  nullable: true, description: 'Purchased subscription duration snapshot' })
   subscriptionDurationDays!: number | null;
 
   @ApiProperty({ enum: OrderItemStatus })
@@ -265,13 +265,13 @@ export class OrderItemDetailDto {
   @ApiProperty()
   maxAttempts!: number;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   nextRetryAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   completedAt!: string | null;
 
   @ApiProperty()
@@ -297,16 +297,16 @@ export class OrderEventDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
-  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  @ApiPropertyOptional({ type: String,  format: 'uuid', nullable: true })
   orderItemId!: string | null;
 
   @ApiProperty({ enum: OrderEventType })
   eventType!: OrderEventType;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   previousStatus!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   newStatus!: string | null;
 
   @ApiPropertyOptional({ type: 'object', additionalProperties: true, nullable: true })
@@ -329,10 +329,10 @@ export class OrderDetailResponseDto {
   @ApiProperty({ example: '1570000' })
   totalAmount!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   completedAt!: string | null;
 
   @ApiProperty()

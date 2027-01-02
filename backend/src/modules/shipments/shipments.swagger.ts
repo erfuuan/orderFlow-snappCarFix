@@ -1,8 +1,20 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { ShipmentDetailDto, ShipmentListResponseDto } from './dto/shipment-response.dto.js';
 
-export const ApiShipments = () => applyDecorators(ApiTags('shipments'));
+export const ApiShipments = () =>
+  applyDecorators(
+    ApiTags('shipments'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiListShipments = () =>
   applyDecorators(

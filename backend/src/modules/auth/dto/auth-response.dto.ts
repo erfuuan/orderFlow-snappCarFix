@@ -10,7 +10,7 @@ export class AuthCustomerDto {
   @ApiProperty({ example: 'Karimi' })
   lastName!: string;
 
-  @ApiPropertyOptional({ example: '09121234567', nullable: true })
+  @ApiPropertyOptional({ type: String,  example: '09121234567', nullable: true })
   phone!: string | null;
 }
 

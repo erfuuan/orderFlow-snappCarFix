@@ -24,13 +24,13 @@ export class PaymentListItemDto {
   @ApiProperty()
   reconciliationAttempts!: number;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   paidAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   nextRetryAt!: string | null;
 
   @ApiProperty()

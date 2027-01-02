@@ -21,6 +21,7 @@ export class DashboardMoneyMetricDto {
   previousValue!: string;
 
   @ApiPropertyOptional({
+    type: Number,
     example: 9.75,
     nullable: true,
     description: 'Percentage change versus the previous equivalent range. Null when previous is 0 and current is positive.',
@@ -36,6 +37,7 @@ export class DashboardCountMetricDto {
   previousValue!: number;
 
   @ApiPropertyOptional({
+    type: Number,
     example: 12.04,
     nullable: true,
     description: 'Mathematical percentage change. The backend does not assign business polarity.',

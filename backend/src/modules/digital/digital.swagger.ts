@@ -1,11 +1,23 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import {
   DigitalEntitlementDetailDto,
   DigitalEntitlementListResponseDto,
 } from './dto/digital-entitlement-response.dto.js';
 
-export const ApiDigital = () => applyDecorators(ApiTags('digital-entitlements'));
+export const ApiDigital = () =>
+  applyDecorators(
+    ApiTags('digital-entitlements'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiListDigitalEntitlements = () =>
   applyDecorators(

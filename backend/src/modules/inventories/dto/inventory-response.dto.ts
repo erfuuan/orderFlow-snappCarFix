@@ -32,10 +32,10 @@ export class InventoryReservationDto {
   @ApiProperty()
   reservedAt!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   confirmedAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   releasedAt!: string | null;
 }
 

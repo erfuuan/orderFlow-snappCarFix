@@ -18,7 +18,7 @@ export class CreateCustomerDto {
   @MaxLength(255)
   lastName!: string;
 
-  @ApiPropertyOptional({ example: '09121234567', nullable: true })
+  @ApiPropertyOptional({ type: String,  example: '09121234567', nullable: true })
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? (normalizePhone(value) ?? undefined) : value))
   @IsString()

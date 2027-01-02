@@ -94,7 +94,7 @@ export class SubscriptionActivationDto {
   @ApiProperty()
   durationDays!: number;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   previousExpiresAt!: string | null;
 
   @ApiProperty()

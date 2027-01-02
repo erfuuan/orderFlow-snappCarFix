@@ -21,7 +21,7 @@ export class ProductResponseDto {
   @ApiProperty({ example: 'فیلتر روغن' })
   name!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   description!: string | null;
 
   @ApiProperty({ enum: ProductType })
@@ -30,7 +30,7 @@ export class ProductResponseDto {
   @ApiProperty({ example: '320000', description: `Integer string in ${MONEY_UNIT_LABEL}` })
   price!: string;
 
-  @ApiPropertyOptional({ nullable: true, example: 30 })
+  @ApiPropertyOptional({ type: Number,  nullable: true, example: 30 })
   subscriptionDurationDays!: number | null;
 
   @ApiPropertyOptional({ type: 'object', additionalProperties: true, nullable: true })
@@ -42,7 +42,7 @@ export class ProductResponseDto {
   @ApiPropertyOptional({ type: ProductInventoryDto, nullable: true })
   inventory!: ProductInventoryDto | null;
 
-  @ApiPropertyOptional({ nullable: true, example: 25, description: 'Convenience copy of inventory.availableQuantity for physical products' })
+  @ApiPropertyOptional({ type: Number,  nullable: true, example: 25, description: 'Convenience copy of inventory.availableQuantity for physical products' })
   availableQuantity!: number | null;
 
   @ApiProperty()

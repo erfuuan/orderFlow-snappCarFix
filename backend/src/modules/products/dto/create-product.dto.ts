@@ -23,7 +23,7 @@ export class CreateProductDto {
   @MaxLength(255)
   name!: string;
 
-  @ApiPropertyOptional({ example: 'فیلتر روغن مناسب خودروهای سواری', nullable: true })
+  @ApiPropertyOptional({ type: String,  example: 'فیلتر روغن مناسب خودروهای سواری', nullable: true })
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()

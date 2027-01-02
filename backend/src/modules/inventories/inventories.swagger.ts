@@ -1,8 +1,21 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { InventoryDetailDto, InventoryListResponseDto } from './dto/inventory-response.dto.js';
 
-export const ApiInventories = () => applyDecorators(ApiTags('inventories'));
+export const ApiInventories = () =>
+  applyDecorators(
+    ApiTags('inventories'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiListInventories = () =>
   applyDecorators(

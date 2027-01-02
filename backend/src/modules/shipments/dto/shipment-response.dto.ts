@@ -29,19 +29,19 @@ export class ShipmentListItemDto {
   @ApiProperty()
   productName!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   trackingCode!: string | null;
 
   @ApiProperty({ enum: ShipmentStatus })
   status!: ShipmentStatus;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   failureReason!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   shippedAt!: string | null;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   deliveredAt!: string | null;
 
   @ApiProperty()

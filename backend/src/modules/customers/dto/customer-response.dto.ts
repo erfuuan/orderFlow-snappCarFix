@@ -11,7 +11,7 @@ export class CustomerResponseDto {
   @ApiProperty({ example: 'محمدی' })
   lastName!: string;
 
-  @ApiPropertyOptional({ example: '09121234567', nullable: true })
+  @ApiPropertyOptional({ type: String,  example: '09121234567', nullable: true })
   phone!: string | null;
 
   @ApiProperty({ example: '2026-12-30T16:00:00.000Z' })

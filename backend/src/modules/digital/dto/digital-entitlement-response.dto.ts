@@ -52,7 +52,7 @@ export class DigitalEntitlementListItemDto {
   @ApiProperty()
   grantedAt!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String,  nullable: true })
   revokedAt!: string | null;
 
   @ApiProperty()

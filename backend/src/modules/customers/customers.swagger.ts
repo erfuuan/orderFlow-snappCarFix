@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiNotFoundResponse,
@@ -8,6 +9,7 @@ import {
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { CustomerListResponseDto, CustomerResponseDto } from './dto/customer-response.dto.js';
 
@@ -20,7 +22,12 @@ const customerExample = {
   updatedAt: '2026-12-30T16:00:00.000Z',
 };
 
-export const ApiCustomers = () => applyDecorators(ApiTags('customers'));
+export const ApiCustomers = () =>
+  applyDecorators(
+    ApiTags('customers'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiCreateCustomer = () =>
   applyDecorators(

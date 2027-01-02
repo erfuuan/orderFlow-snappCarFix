@@ -53,7 +53,6 @@ export function configureHttpApp(app: NestExpressApplication): void {
     )
     .setVersion('1.0')
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'bearer')
-    .addSecurityRequirements('bearer')
     .build();
   SwaggerModule.setup(SWAGGER_PATH, app, () => SwaggerModule.createDocument(app, document));
   app.use(

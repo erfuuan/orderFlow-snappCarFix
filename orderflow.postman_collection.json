@@ -1589,7 +1589,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -1665,7 +1665,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -1741,7 +1741,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -1817,7 +1817,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -3203,7 +3203,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -3334,7 +3334,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }
@@ -3986,7 +3986,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const freshKey = pm.variables.replaceIn('{{randomUUID}}');",
+                  "const freshKey = pm.variables.replaceIn('{{$randomUUID}}');",
                   "pm.collectionVariables.set('idempotencyKey', freshKey);"
                 ]
               }

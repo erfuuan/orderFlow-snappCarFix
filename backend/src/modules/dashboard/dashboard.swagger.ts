@@ -1,5 +1,13 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiOkResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { MONEY_UNIT_LABEL } from '../../common/money.js';
 import { DashboardOverviewResponseDto } from './dto/dashboard-overview-response.dto.js';
 
@@ -55,7 +63,12 @@ const overviewExample = {
   generatedAt: '2026-12-30T12:30:00.000Z',
 };
 
-export const ApiDashboard = () => applyDecorators(ApiTags('dashboard'));
+export const ApiDashboard = () =>
+  applyDecorators(
+    ApiTags('dashboard'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiDashboardOverview = () =>
   applyDecorators(

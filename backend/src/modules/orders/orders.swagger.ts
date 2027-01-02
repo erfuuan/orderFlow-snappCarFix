@@ -39,7 +39,12 @@ const createOrderExample = {
   ],
 };
 
-export const ApiOrders = () => applyDecorators(ApiTags('orders'));
+export const ApiOrders = () =>
+  applyDecorators(
+    ApiTags('orders'),
+    ApiBearerAuth('bearer'),
+    ApiUnauthorizedResponse({ description: 'Bearer authentication required' }),
+  );
 
 export const ApiCreateOrder = () =>
   applyDecorators(
@@ -139,7 +144,6 @@ const retryAcceptedExample = {
 
 export const ApiCancelOrder = () =>
   applyDecorators(
-    ApiBearerAuth('bearer'),
     ApiOperation({
       summary: 'Cancel an unpaid pending order',
       description: [
@@ -162,7 +166,6 @@ export const ApiCancelOrder = () =>
 
 export const ApiRetryOrder = () =>
   applyDecorators(
-    ApiBearerAuth('bearer'),
     ApiOperation({
       summary: 'Retry eligible failed items on an order',
       description: [
@@ -191,7 +194,6 @@ export const ApiRetryOrder = () =>
 
 export const ApiRetryOrderItem = () =>
   applyDecorators(
-    ApiBearerAuth('bearer'),
     ApiOperation({
       summary: 'Retry one eligible failed order item',
       description: [
