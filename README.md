@@ -7,12 +7,24 @@
 **Distributed Order Processing System**
 
 Built for the Snapp CarFix technical assignment
-![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white)
-![NestJS](https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis&logoColor=white)
-![RabbitMQ](https://img.shields.io/badge/RabbitMQ-4-FF6600?logo=rabbitmq&logoColor=white)
+
+<p>
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" />
+  <img alt="NestJS" src="https://img.shields.io/badge/NestJS-12-E0234E?style=for-the-badge&logo=nestjs&logoColor=white" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6-3178C6?style=for-the-badge&logo=typescript&logoColor=white" />
+</p>
+<p>
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" />
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-7.4-DC382D?style=for-the-badge&logo=redis&logoColor=white" />
+  <img alt="RabbitMQ" src="https://img.shields.io/badge/RabbitMQ-4-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white" />
+</p>
+<p>
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white" />
+  <img alt="OpenTelemetry" src="https://img.shields.io/badge/OpenTelemetry-OTLP-7B5EA7?style=for-the-badge&logo=opentelemetry&logoColor=white" />
+  <img alt="Prometheus" src="https://img.shields.io/badge/Prometheus-Metrics-E6522C?style=for-the-badge&logo=prometheus&logoColor=white" />
+  <img alt="Grafana" src="https://img.shields.io/badge/Grafana-Dashboards-F46800?style=for-the-badge&logo=grafana&logoColor=white" />
+  <img alt="Jaeger" src="https://img.shields.io/badge/Jaeger-Tracing-17B8BE?style=for-the-badge&logo=jaegertracing&logoColor=white" />
+</p>
 
 [Quick Start](#quick-start--installation) · [Architecture](#system-architecture)
 
@@ -85,6 +97,7 @@ The default deployment runs the API, unified worker and frontend containers on `
 | RabbitMQ management | http://localhost:15672 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3002 |
+| Grafana – OrderFlow Dashboards | http://localhost:3002/dashboards/f/orderflow/ |
 | Jaeger | http://localhost:16686 |
 
 PostgreSQL, Redis and RabbitMQ use ports 5432, 6379 and 5672. Credentials come from `.env`. Sign up through the dashboard or configure `DEMO_CUSTOMER_PHONE` and `DEMO_CUSTOMER_PASSWORD` before seeding.
