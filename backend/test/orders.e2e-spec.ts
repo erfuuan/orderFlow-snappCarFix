@@ -43,10 +43,7 @@ describe('Order creation (e2e)', () => {
   const http = () => authedRequest(app, accessToken);
 
   async function createCustomer() {
-    const created = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'خریدار', lastName: 'سفارش' })
-      .expect(201);
+    const created = await http().get('/api/v1/auth/me').expect(200);
     return created.body as { id: string };
   }
 
@@ -100,33 +97,31 @@ describe('Order creation (e2e)', () => {
   }
 
   it('rejects invalid create-order input', async () => {
-    const customer = await createCustomer();
     const product = await createDigital();
-    const payload = { customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] };
+    const payload = { items: [{ productId: product.id, quantity: 1 }] };
 
     await http().post('/api/v1/orders').send(payload).expect(400);
     await http().post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ ...payload, customerId: 'not-a-uuid' }).expect(400);
-    await http().post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ customerId: customer.id, items: [] }).expect(400);
+    await http().post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ items: [] }).expect(400);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: 'bad-id', quantity: 1 }] })
+      .send({ items: [{ productId: 'bad-id', quantity: 1 }] })
       .expect(400);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 0 }] })
+      .send({ items: [{ productId: product.id, quantity: 0 }] })
       .expect(400);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1.5 }] })
+      .send({ items: [{ productId: product.id, quantity: 1.5 }] })
       .expect(400);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
       .send({
-        customerId: customer.id,
         items: [
           { productId: product.id, quantity: 1 },
           { productId: product.id, quantity: 1 },
@@ -136,7 +131,7 @@ describe('Order creation (e2e)', () => {
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 2 }] })
+      .send({ items: [{ productId: product.id, quantity: 2 }] })
       .expect(400);
     await http()
       .post('/api/v1/orders')
@@ -147,29 +142,41 @@ describe('Order creation (e2e)', () => {
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
       .send({ customerId: randomUUID(), items: [{ productId: product.id, quantity: 1 }] })
-      .expect(404);
+      .expect(400);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: randomUUID(), quantity: 1 }] })
+      .send({ items: [{ productId: randomUUID(), quantity: 1 }] })
       .expect(404);
   });
 
-  it('rejects inactive products and unsupported subscription quantities', async () => {
+  it('uses the JWT customer and rejects an injected customerId', async () => {
     const customer = await createCustomer();
+    const otherToken = await signupAccessToken(app);
+    const otherCustomer = await authedRequest(app, otherToken).get('/api/v1/auth/me').then((response) => response.body as { id: string });
+    const product = await createDigital();
+    const items = [{ productId: product.id, quantity: 1 }];
+    const { default: request } = await import('supertest');
+    await request(app.getHttpServer()).post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ items }).expect(401);
+    await http().post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ customerId: otherCustomer.id, items }).expect(400);
+    const created = await http().post('/api/v1/orders').set('Idempotency-Key', randomUUID()).send({ items }).expect(201);
+    expect(created.body.customerId).toBe(customer.id);
+  });
+
+  it('rejects inactive products and unsupported subscription quantities', async () => {
     const inactive = await createDigital();
     await http().patch(`/api/v1/products/${inactive.id}`).send({ status: 'INACTIVE' }).expect(200);
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: inactive.id, quantity: 1 }] })
+      .send({ items: [{ productId: inactive.id, quantity: 1 }] })
       .expect(400);
 
     const subscription = await createSubscription();
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: subscription.id, quantity: 2 }] })
+      .send({ items: [{ productId: subscription.id, quantity: 2 }] })
       .expect(400);
   });
 
@@ -179,7 +186,6 @@ describe('Order creation (e2e)', () => {
     const subscription = await createSubscription('200000');
     const physical = await createPhysical('300000');
     const payload = {
-      customerId: customer.id,
       items: [
         { productId: digital.id, quantity: 1 },
         { productId: subscription.id, quantity: 1 },
@@ -222,13 +228,11 @@ describe('Order creation (e2e)', () => {
   });
 
   it('replays the same request, including reordered items, and rejects a different body', async () => {
-    const customer = await createCustomer();
-    const otherCustomer = await createCustomer();
+    const otherToken = await signupAccessToken(app);
     const digital = await createDigital();
     const physical = await createPhysical();
     const key = randomUUID();
     const payload = {
-      customerId: customer.id,
       items: [
         { productId: digital.id, quantity: 1 },
         { productId: physical.id, quantity: 2 },
@@ -242,29 +246,28 @@ describe('Order creation (e2e)', () => {
     const reordered = await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', key)
-      .send({ customerId: customer.id, items: [...payload.items].toReversed() })
+      .send({ items: [...payload.items].toReversed() })
       .expect(200);
     expect(reordered.body.id).toBe(created.body.id);
 
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', key)
-      .send({ customerId: customer.id, items: [{ productId: digital.id, quantity: 1 }] })
+      .send({ items: [{ productId: digital.id, quantity: 1 }] })
       .expect(409);
 
-    const other = await http()
+    const other = await authedRequest(app, otherToken)
       .post('/api/v1/orders')
       .set('Idempotency-Key', key)
-      .send({ customerId: otherCustomer.id, items: [{ productId: digital.id, quantity: 1 }] })
+      .send({ items: [{ productId: digital.id, quantity: 1 }] })
       .expect(201);
     expect(other.body.id).not.toBe(created.body.id);
   });
 
   it('replays after a product price change or deactivation', async () => {
-    const customer = await createCustomer();
     const product = await createDigital('150000');
     const key = randomUUID();
-    const payload = { customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] };
+    const payload = { items: [{ productId: product.id, quantity: 1 }] };
     const created = await http().post('/api/v1/orders').set('Idempotency-Key', key).send(payload).expect(201);
 
     await http().patch(`/api/v1/products/${product.id}`).send({ price: '175000' }).expect(200);
@@ -282,7 +285,6 @@ describe('Order creation (e2e)', () => {
     const digital = await createDigital();
     const physical = await createPhysical();
     const payload = {
-      customerId: customer.id,
       items: [
         { productId: digital.id, quantity: 1 },
         { productId: physical.id, quantity: 3 },
@@ -313,22 +315,26 @@ describe('Order creation (e2e)', () => {
     const product = await createDigital();
     const key = randomUUID();
 
+    const before = await Promise.all([
+      prisma.orderItem.count({ where: { order: { customerId: customer.id } } }),
+      prisma.payment.count({ where: { order: { customerId: customer.id } } }),
+      prisma.orderEvent.count({ where: { order: { customerId: customer.id } } }),
+    ]);
     await withFailingInsert(table, async () => {
       await http()
         .post('/api/v1/orders')
         .set('Idempotency-Key', key)
-        .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] })
+        .send({ items: [{ productId: product.id, quantity: 1 }] })
         .expect(500);
     });
 
     expect(await prisma.order.count({ where: { customerId: customer.id, idempotencyKey: key } })).toBe(0);
-    expect(await prisma.orderItem.count({ where: { order: { customerId: customer.id } } })).toBe(0);
-    expect(await prisma.payment.count({ where: { order: { customerId: customer.id } } })).toBe(0);
-    expect(await prisma.orderEvent.count({ where: { order: { customerId: customer.id } } })).toBe(0);
+    expect(await prisma.orderItem.count({ where: { order: { customerId: customer.id } } })).toBe(before[0]);
+    expect(await prisma.payment.count({ where: { order: { customerId: customer.id } } })).toBe(before[1]);
+    expect(await prisma.orderEvent.count({ where: { order: { customerId: customer.id } } })).toBe(before[2]);
   });
 
   it('persists a committed order even if RabbitMQ publishing would fail', async () => {
-    const customer = await createCustomer();
     const product = await createDigital();
     const producer = app.get(RabbitmqProducer);
     const spy = vi.spyOn(producer, 'publish').mockRejectedValue(new Error('rabbitmq unavailable'));
@@ -337,7 +343,7 @@ describe('Order creation (e2e)', () => {
       const created = await http()
         .post('/api/v1/orders')
         .set('Idempotency-Key', randomUUID())
-        .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] })
+        .send({ items: [{ productId: product.id, quantity: 1 }] })
         .expect(201);
       expect(await prisma.order.count({ where: { id: created.body.id } })).toBe(1);
       expect(spy).not.toHaveBeenCalled();
@@ -349,7 +355,7 @@ describe('Order creation (e2e)', () => {
   it('keeps idempotency when Redis rate limiting is unavailable', async () => {
     const customer = await createCustomer();
     const product = await createDigital();
-    const payload = { customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] };
+    const payload = { items: [{ productId: product.id, quantity: 1 }] };
     const key = randomUUID();
     const spy = vi.spyOn(redis, 'consumeRateLimit').mockRejectedValue(new Error('redis unavailable'));
 
@@ -372,12 +378,11 @@ describe('Order creation (e2e)', () => {
         }
       }
 
-      const customer = await createCustomer();
       const product = await createDigital();
       await http()
         .post('/api/v1/orders')
         .set('Idempotency-Key', randomUUID())
-        .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] })
+        .send({ items: [{ productId: product.id, quantity: 1 }] })
         .expect(429);
     } finally {
       await Promise.all(addresses.map((address) => redis.client.del(`ratelimit:${orderCreateRateLimitKey(address)}`)));

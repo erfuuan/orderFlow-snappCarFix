@@ -59,7 +59,7 @@ export function createCatalog(token, runId, { physicalStock = 1_000_000 } = {}) 
 }
 
 export function createOrder(token, customerId, items, idempotencyKey, tags = {}) {
-  return http.post(`${BASE_URL}/orders`, JSON.stringify({ customerId, items }), {
+  return http.post(`${BASE_URL}/orders`, JSON.stringify({ items }), {
     headers: { ...authHeaders(token), 'Idempotency-Key': idempotencyKey },
     tags: { endpoint: 'create_order', ...tags },
   });

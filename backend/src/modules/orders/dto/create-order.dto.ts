@@ -20,10 +20,6 @@ export class CreateOrderItemDto {
 }
 
 export class CreateOrderDto {
-  @ApiProperty({ format: 'uuid', example: '11111111-1111-4111-8111-000000000001' })
-  @IsUUID()
-  customerId!: string;
-
   @ApiProperty({ type: [CreateOrderItemDto], minItems: 1, maxItems: MAX_ORDER_ITEMS })
   @IsArray()
   @ArrayMinSize(1)

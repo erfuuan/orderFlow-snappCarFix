@@ -44,10 +44,6 @@ describe('Outbox publisher (e2e)', () => {
   const http = () => authedRequest(app, accessToken);
 
   async function createPaidReadyOrder() {
-    const customer = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'ناشر', lastName: 'صندوق' })
-      .expect(201);
     const product = await http()
       .post('/api/v1/products')
       .send({ name: `دیجیتال ${randomUUID()}`, type: 'DIGITAL', price: '120000' })
@@ -55,7 +51,7 @@ describe('Outbox publisher (e2e)', () => {
     const created = await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.body.id, items: [{ productId: product.body.id, quantity: 1 }] })
+      .send({ items: [{ productId: product.body.id, quantity: 1 }] })
       .expect(201);
     return created.body as { id: string };
   }

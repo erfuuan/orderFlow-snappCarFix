@@ -298,7 +298,6 @@ export type CreateOrderItemInput = {
 };
 
 export type CreateOrderInput = {
-  customerId: string;
   items: CreateOrderItemInput[];
 };
 

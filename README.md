@@ -128,7 +128,7 @@ curl http://localhost:3000/api/v1/seed-data/status
 
 ## API Documentation
 
-Import the [Postman collection](orderflow.postman_collection.json) or open Swagger/Scalar above. Sign up or use a seeded demo account. Create orders with Bearer authentication, `Idempotency-Key`, customer ID and items. New orders return 201, identical replays 200, conflicting keys 409. Poll order detail for payment, items, shipments and event history. Eligible retries return 202. Orders support filtering and pagination.
+Import the [Postman collection](orderflow.postman_collection.json) or open Swagger/Scalar above. Sign up or use a seeded demo account. Create orders with Bearer authentication, `Idempotency-Key` and items; the customer ID comes from the authenticated token. New orders return 201, identical replays 200, conflicting keys 409. Poll order detail for payment, items, shipments and event history. Eligible retries return 202. Orders support filtering and pagination.
 
 ## System Architecture
 
@@ -365,7 +365,7 @@ Failure checks covered PostgreSQL, Redis and RabbitMQ outages, duplicate deliver
 
 - **Payment scope:** Payment, shipping and SMS are simulated. Wallet management, financial ledgers and automated refunds are intentionally excluded from the MVP to prioritize distributed order processing, concurrency correctness and failure recovery.
 - **Partial failure policy:** Successful fulfillment effects are retained. Eligible failed items can be retried without additional charges. No external exactly-once payment guarantee is provided.
-- **Shared evaluation:** authentication has no customer-level authorization or full RBAC. Public seed endpoints, logged OTPs and localStorage JWTs are not production-safe. Redis data loss may restore version-zero JWT validity.
+- **Shared evaluation:** order creation uses the authenticated customer; other shared dashboard resources have no customer-level authorization or full RBAC. Public seed endpoints, logged OTPs and localStorage JWTs are not production-safe. Redis data loss may restore version-zero JWT validity.
 - **Exhausted** payment/outbox retries and DLQ replay require operator intervention. Recovery may emit redundant messages; SQL deduplicates effects. Outbox throughput and database pool contention limit capacity.
 - **PostgreSQL** outage returned HTTP 500 for `/auth/me` in failure testing. Cached dashboard data may lag; telemetry is best-effort.
 - **Fresh databases** are the supported evaluation path; older migration histories require reviewed reconciliation.

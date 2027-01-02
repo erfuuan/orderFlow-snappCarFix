@@ -32,10 +32,6 @@ describe('Payment processing API (e2e)', () => {
   const http = () => authedRequest(app, accessToken);
 
   it('lists persisted payments and processes a newly created mixed order', async () => {
-    const customer = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'خریدار', lastName: 'پرداخت' })
-      .expect(201);
     const digital = await http()
       .post('/api/v1/products')
       .send({ name: `دیجیتال ${randomUUID()}`, type: 'DIGITAL', price: '100000' })
@@ -53,7 +49,6 @@ describe('Payment processing API (e2e)', () => {
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
       .send({
-        customerId: customer.body.id,
         items: [
           { productId: digital.body.id, quantity: 1 },
           { productId: subscription.body.id, quantity: 1 },

@@ -94,7 +94,7 @@ function track(response) {
 export function burst(data) {
   const response = http.post(
     `${BASE_URL}/orders`,
-    JSON.stringify({ customerId: data.customerId, items: data.items }),
+    JSON.stringify({ items: data.items }),
     {
       headers: { ...authHeaders(data.accessToken), 'Idempotency-Key': data.idempotencyKey },
       tags: { endpoint: 'idempotency_burst' },
@@ -205,7 +205,7 @@ export function verify(data) {
   // 409 is the expected business response here, so only other non-2xx statuses are unexpected.
   const conflictResponse = http.post(
     `${BASE_URL}/orders`,
-    JSON.stringify({ customerId: data.customerId, items: data.conflictItems }),
+    JSON.stringify({ items: data.conflictItems }),
     {
       headers: { ...authHeaders(data.accessToken), 'Idempotency-Key': data.idempotencyKey },
       tags: { endpoint: 'idempotency_conflict' },

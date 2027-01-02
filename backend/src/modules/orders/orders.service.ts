@@ -42,6 +42,8 @@ import type {
   OrderListItemDto,
 } from './dto/order-response.dto.js';
 
+type CreateOrderInput = CreateOrderDto & { customerId: string };
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SUPPORTED_PRODUCT_TYPES = new Set<ProductType>([ProductType.DIGITAL, ProductType.SUBSCRIPTION, ProductType.PHYSICAL]);
 
@@ -71,7 +73,7 @@ export class OrdersService {
   ) {}
 
   async create(
-    dto: CreateOrderDto,
+    dto: CreateOrderInput,
     idempotencyKeyHeader: string | undefined,
     context: CreateOrderContext = {},
   ): Promise<CreateOrderResult> {
@@ -88,7 +90,7 @@ export class OrdersService {
   }
 
   private async createInner(
-    dto: CreateOrderDto,
+    dto: CreateOrderInput,
     idempotencyKeyHeader: string | undefined,
     context: CreateOrderContext,
   ): Promise<CreateOrderResult> {
@@ -299,7 +301,7 @@ export class OrdersService {
 
   private async createInTransaction(
     tx: Prisma.TransactionClient,
-    dto: CreateOrderDto,
+    dto: CreateOrderInput,
     idempotencyKey: string,
     requestHash: string,
     context: CreateOrderContext,
@@ -309,7 +311,7 @@ export class OrdersService {
 
   private async createValidated(
     tx: Prisma.TransactionClient,
-    dto: CreateOrderDto,
+    dto: CreateOrderInput,
     idempotencyKey: string,
     requestHash: string,
     context: CreateOrderContext,
@@ -450,7 +452,7 @@ export class OrdersService {
       payment: { status: PaymentStatus } | null;
     },
     requestHash: string,
-    dto: CreateOrderDto,
+    dto: CreateOrderInput,
     context: CreateOrderContext,
     started: number,
   ): CreateOrderResult {
@@ -465,7 +467,7 @@ export class OrdersService {
     return { created: false, order: this.toCreatedResponse(existing) };
   }
 
-  private logFields(dto: CreateOrderDto, context: CreateOrderContext, started: number): string {
+  private logFields(dto: CreateOrderInput, context: CreateOrderContext, started: number): string {
     return `customerId=${dto.customerId} itemCount=${dto.items.length} correlationId=${context.correlationId ?? '-'} durationMs=${Date.now() - started}`;
   }
 
@@ -478,7 +480,7 @@ export class OrdersService {
     return key;
   }
 
-  private assertUniqueProductIds(dto: CreateOrderDto): void {
+  private assertUniqueProductIds(dto: CreateOrderInput): void {
     const ids = dto.items.map((item) => item.productId);
     if (new Set(ids).size !== ids.length) {
       throw new BadRequestException('Duplicate product IDs are not allowed in the same order');
@@ -491,7 +493,7 @@ export class OrdersService {
     }
   }
 
-  private hashRequest(dto: CreateOrderDto): string {
+  private hashRequest(dto: CreateOrderInput): string {
     const canonical = {
       customerId: dto.customerId,
       items: [...dto.items]

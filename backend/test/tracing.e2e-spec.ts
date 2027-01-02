@@ -48,11 +48,6 @@ describe('Distributed tracing (e2e)', () => {
 
   const http = () => authedRequest(app, accessToken);
 
-  async function createCustomer() {
-    const created = await http().post('/api/v1/customers').send({ firstName: 'Trace', lastName: 'Buyer' }).expect(201);
-    return created.body as { id: string };
-  }
-
   async function createDigital() {
     const created = await http()
       .post('/api/v1/products')
@@ -63,12 +58,11 @@ describe('Distributed tracing (e2e)', () => {
 
   it('persists W3C trace context on order-created outbox events', async () => {
     exporter.reset();
-    const customer = await createCustomer();
     const product = await createDigital();
     const created = await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] })
+      .send({ items: [{ productId: product.id, quantity: 1 }] })
       .expect(201);
 
     const stored = await prisma.order.findUniqueOrThrow({
@@ -105,17 +99,16 @@ describe('Distributed tracing (e2e)', () => {
 
   it('keeps concurrent order traces isolated', async () => {
     exporter.reset();
-    const customer = await createCustomer();
     const product = await createDigital();
     const [first, second] = await Promise.all([
       http()
         .post('/api/v1/orders')
         .set('Idempotency-Key', randomUUID())
-        .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] }),
+        .send({ items: [{ productId: product.id, quantity: 1 }] }),
       http()
         .post('/api/v1/orders')
         .set('Idempotency-Key', randomUUID())
-        .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] }),
+        .send({ items: [{ productId: product.id, quantity: 1 }] }),
     ]);
     expect(first.status).toBe(201);
     expect(second.status).toBe(201);
@@ -135,12 +128,11 @@ describe('Distributed tracing (e2e)', () => {
   });
 
   it('publishes historical outbox payloads that have no trace context', async () => {
-    const customer = await createCustomer();
     const product = await createDigital();
     const created = await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.id, items: [{ productId: product.id, quantity: 1 }] })
+      .send({ items: [{ productId: product.id, quantity: 1 }] })
       .expect(201);
     const stored = await prisma.order.findUniqueOrThrow({
       where: { id: created.body.id },

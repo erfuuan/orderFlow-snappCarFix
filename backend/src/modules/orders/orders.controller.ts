@@ -59,13 +59,14 @@ export class OrdersController {
   @ApiCreateOrder()
   async create(
     @Body() dto: CreateOrderDto,
+    @CurrentCustomer() customer: AuthCustomerDto,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: RequestWithId,
     @Res({ passthrough: true }) response: Response,
   ) {
     await this.assertCreateRateLimit(request.socket.remoteAddress);
     const correlationId = request.id === undefined ? undefined : String(request.id);
-    const result = await this.ordersService.create(dto, idempotencyKey, { correlationId });
+    const result = await this.ordersService.create({ items: dto.items, customerId: customer.id }, idempotencyKey, { correlationId });
     response.status(result.created ? 201 : 200);
     return result.order;
   }

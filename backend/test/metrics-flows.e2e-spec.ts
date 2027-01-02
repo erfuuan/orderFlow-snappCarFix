@@ -49,7 +49,6 @@ describe('Application metrics business flows (e2e)', () => {
     await http.get('/api/v1/dashboard/overview').query(cacheQuery).expect(200);
     await http.get('/api/v1/dashboard/overview').query(cacheQuery).expect(200);
 
-    const customer = await http.post('/api/v1/customers').send({ firstName: 'متریک', lastName: 'جریان' }).expect(201);
     const digital = await http
       .post('/api/v1/products')
       .send({ name: `metrics-digital-${randomUUID()}`, type: 'DIGITAL', price: '1000' })
@@ -80,7 +79,6 @@ describe('Application metrics business flows (e2e)', () => {
         .post('/api/v1/orders')
         .set('Idempotency-Key', randomUUID())
         .send({
-          customerId: customer.body.id,
           items: [
             { productId: digital.body.id, quantity: 1 },
             { productId: subscription.body.id, quantity: 1 },

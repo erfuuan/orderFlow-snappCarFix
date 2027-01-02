@@ -163,7 +163,7 @@ describe('Customer authentication (e2e)', () => {
       .post('/api/v1/orders')
       .set(auth)
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: created.body.id, items: [{ productId: product.body.id, quantity: 1 }] })
+      .send({ items: [{ productId: product.body.id, quantity: 1 }] })
       .expect(201);
     const orderDetails = await http().get(`/api/v1/orders/${order.body.id}`).set(auth).expect(200);
     expect(JSON.stringify(orderDetails.body)).not.toContain('passwordHash');

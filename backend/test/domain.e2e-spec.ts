@@ -102,10 +102,7 @@ describe('Customers, products and orders (e2e)', () => {
   });
 
   it('creates a mixed order atomically and honors idempotency', async () => {
-    const customer = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'خریدار', lastName: 'ترکیبی', phone: `0912${Date.now().toString().slice(-7)}` })
-      .expect(201);
+    const customer = await http().get('/api/v1/auth/me').expect(200);
 
     const digital = await http()
       .post('/api/v1/products')
@@ -126,7 +123,6 @@ describe('Customers, products and orders (e2e)', () => {
       .expect(201);
 
     const payload = {
-      customerId: customer.body.id,
       items: [
         { productId: digital.body.id, quantity: 1 },
         { productId: subscription.body.id, quantity: 1 },
@@ -145,7 +141,6 @@ describe('Customers, products and orders (e2e)', () => {
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
       .send({
-        customerId: customer.body.id,
         items: [
           { productId: digital.body.id, quantity: 1 },
           { productId: digital.body.id, quantity: 1 },
@@ -168,7 +163,7 @@ describe('Customers, products and orders (e2e)', () => {
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', key)
-      .send({ customerId: customer.body.id, items: [{ productId: digital.body.id, quantity: 1 }] })
+      .send({ items: [{ productId: digital.body.id, quantity: 1 }] })
       .expect(409);
 
     const stored = await prisma.order.findMany({ where: { customerId: customer.body.id, idempotencyKey: key } });
@@ -192,16 +187,13 @@ describe('Customers, products and orders (e2e)', () => {
   });
 
   it('creates only one order for concurrent duplicate requests', async () => {
-    const customer = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'خریدار', lastName: 'همزمان' })
-      .expect(201);
+    const customer = await http().get('/api/v1/auth/me').expect(200);
     const product = await http()
       .post('/api/v1/products')
       .send({ name: `دیجیتال همزمان ${randomUUID()}`, type: 'DIGITAL', price: '110000' })
       .expect(201);
 
-    const payload = { customerId: customer.body.id, items: [{ productId: product.body.id, quantity: 1 }] };
+    const payload = { items: [{ productId: product.body.id, quantity: 1 }] };
     const key = randomUUID();
     const [first, second] = await Promise.all([
       http().post('/api/v1/orders').set('Idempotency-Key', key).send(payload),
@@ -216,10 +208,7 @@ describe('Customers, products and orders (e2e)', () => {
   });
 
   it('rolls back the order transaction when outbox insert fails', async () => {
-    const customer = await http()
-      .post('/api/v1/customers')
-      .send({ firstName: 'خریدار', lastName: 'بازگشت' })
-      .expect(201);
+    const customer = await http().get('/api/v1/auth/me').expect(200);
     const product = await http()
       .post('/api/v1/products')
       .send({ name: `دیجیتال بازگشت ${randomUUID()}`, type: 'DIGITAL', price: '100000' })
@@ -228,15 +217,16 @@ describe('Customers, products and orders (e2e)', () => {
     const outbox = app.get(OutboxService);
     const spy = vi.spyOn(outbox, 'insert').mockRejectedValueOnce(new Error('outbox insert failed'));
     const key = randomUUID();
+    const paymentsBefore = await prisma.payment.count({ where: { order: { customerId: customer.body.id } } });
 
     await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', key)
-      .send({ customerId: customer.body.id, items: [{ productId: product.body.id, quantity: 1 }] })
+      .send({ items: [{ productId: product.body.id, quantity: 1 }] })
       .expect(500);
 
     spy.mockRestore();
     expect(await prisma.order.count({ where: { customerId: customer.body.id, idempotencyKey: key } })).toBe(0);
-    expect(await prisma.payment.count({ where: { order: { customerId: customer.body.id } } })).toBe(0);
+    expect(await prisma.payment.count({ where: { order: { customerId: customer.body.id } } })).toBe(paymentsBefore);
   });
 });

@@ -33,7 +33,6 @@ const createdExample = {
 };
 
 const createOrderExample = {
-  customerId: '11111111-1111-4111-8111-000000000001',
   items: [
     { productId: '22222222-2222-4222-8222-000000000001', quantity: 1 },
     { productId: '22222222-2222-4222-8222-000000000007', quantity: 2 },
@@ -47,7 +46,7 @@ export const ApiCreateOrder = () =>
     ApiOperation({
       summary: 'Create an order',
       description: [
-        'Creates a PENDING order, items, payment, ORDER_CREATED event, and PAYMENT_REQUESTED outbox row in one PostgreSQL transaction.',
+        'Creates a PENDING order for the authenticated customer, items, payment, ORDER_CREATED event, and PAYMENT_REQUESTED outbox row in one PostgreSQL transaction.',
         `Totals are calculated on the server from current product prices in ${MONEY_UNIT_LABEL}.`,
         'Monetary amounts are returned as integer strings. Client prices and totals are ignored.',
         'Requires the Idempotency-Key header. A matching replay returns HTTP 200 with the current order status. A reused key with a different body returns HTTP 409.',

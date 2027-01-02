@@ -679,7 +679,7 @@ export const previewApi = {
       return structuredClone(order);
     });
   },
-  createOrder(input: CreateOrderInput, idempotencyKey: string) {
+  createOrder(input: CreateOrderInput & { customerId: string }, idempotencyKey: string) {
     return withState((state) => {
       const mapKey = `${input.customerId}:${idempotencyKey}`;
       const existingId = state.idempotency[mapKey];

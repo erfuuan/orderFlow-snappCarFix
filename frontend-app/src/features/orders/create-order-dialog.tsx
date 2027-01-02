@@ -13,18 +13,15 @@ import { ProductTypeIcon } from "@/components/shared/product-type-icon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { useOrderMutations } from "@/features/orders/hooks";
 import { getErrorMessage } from "@/lib/api-client";
-import { listCustomers, listProducts } from "@/lib/api";
-import { customerDisplayName } from "@/lib/format";
+import { listProducts } from "@/lib/api";
 import { formatMoney, multiplyMoney, addMoney, formatNumber } from "@/lib/money";
 import { PRODUCT_TYPE_LABEL } from "@/lib/status";
 import { queryKeys } from "@/lib/query-keys";
 
 type FormValues = {
-  customerId: string;
   items: { productId: string; quantity: number }[];
 };
 
@@ -36,7 +33,6 @@ type PendingIdempotency = { key: string; fingerprint: string; body?: FormValues 
 
 function orderFingerprint(input: FormValues): string {
   return JSON.stringify({
-    customerId: input.customerId,
     items: [...input.items]
       .map((item) => ({ productId: item.productId, quantity: item.quantity }))
       .toSorted((left, right) => left.productId.localeCompare(right.productId)),
@@ -90,7 +86,6 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
   const t = useTranslations("orders");
   const tCommon = useTranslations("common");
   const tValidation = useTranslations("validation");
-  const customers = useQuery({ queryKey: queryKeys.customers({ pageSize: 100 }), queryFn: () => listCustomers({ pageSize: 100 }), enabled: open });
   const products = useQuery({ queryKey: queryKeys.products({ pageSize: 100 }), queryFn: () => listProducts({ pageSize: 100 }), enabled: open });
   const visibleKey = useSyncExternalStore(
     () => () => undefined,
@@ -102,7 +97,6 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
     () =>
       z
         .object({
-          customerId: z.string().uuid(tValidation("customerRequired")),
           items: z
             .array(
               z.object({
@@ -131,7 +125,7 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
 
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { customerId: "", items: [{ productId: "", quantity: 1 }] },
+    defaultValues: { items: [{ productId: "", quantity: 1 }] },
   });
   const items = useFieldArray({ control: form.control, name: "items" });
   const watchedItems = useWatch({ control: form.control, name: "items" });
@@ -139,8 +133,8 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
   useEffect(() => {
     if (!open) return;
     const pending = readPending();
-    if (pending?.body?.customerId && pending.body.items?.length) {
-      form.reset(pending.body);
+    if (pending?.body?.items?.length) {
+      form.reset({ items: pending.body.items });
     }
   }, [form, open]);
 
@@ -190,19 +184,6 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
             }
           })}
         >
-          <div className="space-y-2">
-            <Label htmlFor="customerId">{tCommon("customer")}</Label>
-            <NativeSelect id="customerId" {...form.register("customerId")}>
-              <option value="">{t("selectCustomer")}</option>
-              {customers.data?.items.map((customer) => (
-                <option key={customer.id} value={customer.id}>
-                  {customerDisplayName(customer)}
-                </option>
-              ))}
-            </NativeSelect>
-            {form.formState.errors.customerId ? <p className="text-xs text-destructive">{form.formState.errors.customerId.message}</p> : null}
-          </div>
-
           <div className="space-y-3">
             {items.fields.map((field, index) => {
               const product = products.data?.items.find((entry) => entry.id === watchedItems?.[index]?.productId);
@@ -215,7 +196,7 @@ export function CreateOrderDialog({ open, onOpenChange }: { open: boolean; onOpe
                         .filter((entry) => entry.status === "ACTIVE")
                         .map((entry) => (
                           <option key={entry.id} value={entry.id}>
-                            {entry.name}
+                            {entry.name} — {PRODUCT_TYPE_LABEL[entry.type]}
                           </option>
                         ))}
                     </NativeSelect>

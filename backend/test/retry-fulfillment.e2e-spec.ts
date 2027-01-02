@@ -41,7 +41,6 @@ describe('Manual retry fulfillment (e2e)', () => {
   }
 
   it('retries a physical item after restock without repeating payment or duplicating shipment', { timeout: 40_000 }, async () => {
-    const customer = await http().post('/api/v1/customers').send({ firstName: 'فیزیکی', lastName: 'تلاش' }).expect(201);
     const product = await http()
       .post('/api/v1/products')
       .send({ name: `فیزیکی ${randomUUID()}`, type: 'PHYSICAL', price: '100000', initialInventoryQuantity: 1 })
@@ -49,7 +48,7 @@ describe('Manual retry fulfillment (e2e)', () => {
     const created = await http()
       .post('/api/v1/orders')
       .set('Idempotency-Key', randomUUID())
-      .send({ customerId: customer.body.id, items: [{ productId: product.body.id, quantity: 2 }] })
+      .send({ items: [{ productId: product.body.id, quantity: 2 }] })
       .expect(201);
 
     const failed = await waitFor(

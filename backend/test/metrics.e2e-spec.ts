@@ -66,12 +66,12 @@ describe('Application metrics (e2e)', () => {
 
   it('normalizes route labels and records idempotent order creation', async () => {
     const http = authedRequest(app, accessToken);
-    const customer = await http.post('/api/v1/customers').send({ firstName: 'متریک', lastName: 'سفارش' }).expect(201);
+    const customer = await http.get('/api/v1/auth/me').expect(200);
     const product = await http
       .post('/api/v1/products')
       .send({ name: `metrics-${randomUUID()}`, type: 'DIGITAL', price: '1000' })
       .expect(201);
-    const payload = { customerId: customer.body.id, items: [{ productId: product.body.id, quantity: 1 }] };
+    const payload = { items: [{ productId: product.body.id, quantity: 1 }] };
     const key = randomUUID();
     const created = await http.post('/api/v1/orders').set('Idempotency-Key', key).send(payload).expect(201);
     await http.post('/api/v1/orders').set('Idempotency-Key', key).send(payload).expect(200);
