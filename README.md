@@ -86,6 +86,8 @@ npm run monitoring:up
 
 The default deployment runs the API, unified worker and frontend containers on `orderflow-network`. Independent worker definitions are available in `deploy/apps/docker-compose.yml`. Do not enable both layouts simultaneously.
 
+Manage application containers with `npm run app:status` to view their status, `npm run app:logs` to follow logs from the last 100 lines, and `npm run app:restart` to restart them.
+
 ### Service URLs
 
 | Service | URL |

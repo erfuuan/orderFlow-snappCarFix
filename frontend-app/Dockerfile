@@ -20,8 +20,9 @@ ENV NODE_ENV=production
 ENV PORT=3001
 ENV HOSTNAME=0.0.0.0
 COPY --from=build /app/public ./public
-COPY --from=build /app/.next/standalone ./
-COPY --from=build /app/.next/static ./.next/static
+COPY --chown=node:node --from=build /app/.next/standalone ./
+COPY --chown=node:node --from=build /app/.next/static ./.next/static
+RUN mkdir -p .next/cache && chown node:node .next/cache
 USER node
 EXPOSE 3001
 CMD ["node", "server.js"]
