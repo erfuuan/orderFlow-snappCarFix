@@ -44,15 +44,13 @@ Run from the repository root. Requires Node.js 22.22.3 and Docker Compose v2. `i
 npm run infra:init
 ```
 
-Set `MONITORING_MODE=local` in `.env`, then run:
+The backend startup selects local monitoring automatically. Run:
 
 ```bash
 npm run install:all
 npm run infra:up
 # Optional demo data
 npm run seed
-# Optional monitoring
-npm run monitoring:up
 ```
 
 Start in separate terminals:
@@ -70,7 +68,7 @@ npm run dev:frontend-app
 npm run infra:init
 ```
 
-Set `MONITORING_MODE=docker` in `.env`, then run:
+The application startup selects Docker monitoring automatically. Run:
 
 ```bash
 npm run infra:up
@@ -80,11 +78,11 @@ docker compose -f deploy/apps/docker-compose.yml --profile setup run --rm migrat
 # Optional demo data
 docker compose -f deploy/apps/docker-compose.yml --profile setup run --rm migrate npx prisma db seed
 npm run app:up
-# Optional monitoring
-npm run monitoring:up
 ```
 
 The default deployment runs the API, unified worker and frontend containers on `orderflow-network`. Independent worker definitions are available in `deploy/apps/docker-compose.yml`. Do not enable both layouts simultaneously.
+
+Both application startup commands start or update the monitoring stack. `npm run monitoring:up` keeps the mode already active in Prometheus, and `npm run monitoring:restart` restarts it with the same mode. No `.env` edit is needed when switching between local and Docker execution.
 
 Manage application containers with `npm run app:status` to view their status, `npm run app:logs` to follow logs from the last 100 lines, and `npm run app:restart` to restart them.
 
